@@ -105,3 +105,11 @@
   giữ nguyên triết lý zero-dependency và thận trọng với mạng rộng.
 - Hệ quả: `search` dùng được ngay; `fetch` phải bật trong config. Chưa kiểm chứng
   compile/test trong phiên này vì môi trường không có `cargo` (ghi rõ ở báo cáo).
+
+## 2026-12-11 — Sửa CI compile sau commit search/fetch
+
+- CI fail ở bước `cargo test`/build Android vì `cap_bytes` nhận `&str` nhưng được truyền
+  `String` (E0308) ở `tool_search` và `tool_fetch`.
+- Sửa tối thiểu: truyền `&out`. Không đổi hành vi/logic tool.
+- Hệ quả: cần push lại và xác nhận job Rust/Android xanh; installer 404 là vấn đề release
+  asset `v0.1.0` riêng, không do thay đổi này.

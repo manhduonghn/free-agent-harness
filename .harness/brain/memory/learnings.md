@@ -93,3 +93,7 @@
     kiểu; dùng `string.as_str()` để chắc chắn compile.
   - Môi trường phiên này không có `cargo`/`rustc`, nên thay đổi Rust chỉ được review
     tay; cần chạy `cargo test --workspace` ở máy có toolchain trước khi phát hành.
+- CI run 48721422035 (commit 2e91219) fail compile `E0308` tại `tools.rs:734`/`:816`:
+  gọi `cap_bytes(out, ...)` trong khi hàm nhận `&str`; sửa thành `cap_bytes(&out, ...)`.
+  Bài học: sau khi thêm helper nhận `&str`, rà mọi call site truyền `String` trước khi push;
+  môi trường phiên không có cargo nên lỗi kiểu chỉ lộ ở CI.
