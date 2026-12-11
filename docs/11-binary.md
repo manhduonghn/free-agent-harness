@@ -28,7 +28,7 @@ Tùy chọn:
 # cài pre-release mới nhất của main
 ... | bash -s -- --version pre-release
 # cài bản stable cụ thể
-... | bash -s -- --version v0.1.5
+... | bash -s -- --version v0.1.6
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 # cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)
