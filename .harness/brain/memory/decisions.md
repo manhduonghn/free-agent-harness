@@ -122,3 +122,15 @@
   build và upload Linux/Android/Windows + SHA256, biến v0.1.1 thành latest.
 - Hệ quả: `install.sh` tải được asset, job Installer xanh; binary v0.1.1 có `search`/`fetch`.
   Lần sau khi đổi code cần bump tag mới hoặc upload asset tương ứng trước khi CI installer chạy.
+
+## 2026-12-11 — CI gọn + pre-release mỗi commit
+
+- Bỏ job `Installer (Linux x86_64)` khỏi CI (từng đỏ vì release thiếu asset, không kiểm tra
+  code); giữ `bash -n install.sh` trong job web để vẫn bắt lỗi cú pháp script.
+- `release.yml` chạy cả khi push `main`: job `prerelease` build Linux/Android/Windows rồi
+  xoá/tạo lại release rolling tag `pre-release` (prerelease) tại commit mới nhất.
+- README + `docs/11-binary.md` dùng link pre-release ổn định và lệnh cài
+  `--version pre-release`; release stable theo tag `v*` vẫn giữ nguyên.
+- Dọn warning: bỏ import thừa trong `main.rs`, bỏ `estimate_tokens` chết trong `agent.rs`,
+  bỏ `Settings::route`/`model_spec`, bỏ trait `ComputeCore`/`NoopCore`, và gate
+  `ToolRuntime::set_transport` bằng `#[cfg(test)]`.

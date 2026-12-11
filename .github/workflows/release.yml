@@ -2,6 +2,7 @@ name: Release binaries
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -136,3 +137,41 @@ jobs:
               --title "Free Agent Harness $GITHUB_REF_NAME" \
               --generate-notes
           fi
+
+  prerelease:
+    name: Publish pre-release (main)
+    if: github.ref == 'refs/heads/main'
+    needs: [linux, android, windows]
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pre-release
+      cancel-in-progress: true
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish rolling pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat dist/SHA256SUMS-*.txt > dist/SHA256SUMS.txt
+          ls -l dist
+          repo="$GITHUB_REPOSITORY"
+          tag="pre-release"
+          short="${GITHUB_SHA:0:7}"
+          # Xoá release/tag cũ rồi tạo lại tại commit hiện tại (rolling pre-release).
+          gh release delete "$tag" -R "$repo" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" dist/* -R "$repo" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Pre-release $short" \
+            --notes "Bản pre-release tự động từ commit \`$GITHUB_SHA\` trên \`main\`.
+
+          Tải asset bên dưới hoặc cài bằng:
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | bash -s -- --version pre-release
+          \`\`\`"

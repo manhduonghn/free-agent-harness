@@ -147,6 +147,7 @@ impl ToolRuntime {
     }
 
     /// Ghi đè transport mạng (test offline hoặc endpoint nội bộ).
+    #[cfg(test)]
     pub fn set_transport(&mut self, transport: Arc<dyn Transport>) {
         self.network_transport = Some(transport);
     }

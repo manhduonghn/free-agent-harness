@@ -4,18 +4,6 @@
 
 pub const ABI_VERSION: i32 = 1;
 
-pub trait ComputeCore {
-    fn abi_version(&self) -> i32;
-}
-
-pub struct NoopCore;
-
-impl ComputeCore for NoopCore {
-    fn abi_version(&self) -> i32 {
-        ABI_VERSION
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct NativeCore;
 
@@ -172,19 +160,13 @@ impl NativeCore {
     }
 }
 
-impl ComputeCore for NativeCore {
-    fn abi_version(&self) -> i32 {
-        self.version()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn noop_core_matches_abi() {
-        assert_eq!(NoopCore.abi_version(), ABI_VERSION);
+    fn native_core_matches_abi() {
+        assert_eq!(NativeCore::new().version(), ABI_VERSION);
     }
 
     #[test]

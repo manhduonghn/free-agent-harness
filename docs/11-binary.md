@@ -24,8 +24,10 @@ Tùy chọn:
 ```bash
 # workspace khác
 ... | bash -s -- --workspace /duong/dan/repo
-# cài bản cụ thể (mặc định là bản mới nhất)
-... | bash -s -- --version v0.1.0
+# cài pre-release mới nhất của main
+... | bash -s -- --version pre-release
+# cài bản stable cụ thể
+... | bash -s -- --version v0.1.1
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 ```
@@ -37,7 +39,9 @@ Cập nhật lên bản mới: chạy lại đúng lệnh cài. Gỡ: `rm "$PREF
 
 ---
 
-Mỗi lần push tag `v*`, GitHub Actions build và phát hành binary cho:
+Mỗi lần push `main`, GitHub Actions build và cập nhật **pre-release** `pre-release`
+(rolling, luôn trỏ commit mới nhất). Mỗi lần push tag `v*` sẽ phát hành bản stable
+riêng. Cả hai đều có binary cho:
 
 | Nền tảng | Asset | Ghi chú |
 | --- | --- | --- |
@@ -45,7 +49,22 @@ Mỗi lần push tag `v*`, GitHub Actions build và phát hành binary cho:
 | Android arm64 | `harness-host-android-aarch64.tar.gz` | Termux/Android aarch64, API 24+ |
 | Windows x86_64 | `harness-host-windows-x86_64.zip` | Windows 10/11, cần `curl` có sẵn |
 
-Tải tại: <https://github.com/manhduonghn/free-agent-harness/releases>
+Tải pre-release (link ổn định, cập nhật mỗi commit):
+
+- Trang: <https://github.com/manhduonghn/free-agent-harness/releases/tag/pre-release>
+- Linux: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-linux-x86_64.tar.gz>
+- Android: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-android-aarch64.tar.gz>
+- Windows: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-windows-x86_64.zip>
+- SHA256: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/SHA256SUMS.txt>
+
+Cài pre-release bằng script:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
+  | bash -s -- --version pre-release
+```
+
+Bản stable mới nhất: <https://github.com/manhduonghn/free-agent-harness/releases/latest>.
 
 Mỗi release kèm `SHA256SUMS.txt`. UI web **đã nhúng trong binary**, không cần clone
 repo hay thư mục `web/`.

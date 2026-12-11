@@ -242,14 +242,6 @@ impl Settings {
         }
     }
 
-    pub fn route(&self) -> Vec<(String, String)> {
-        self.route_from_catalog(&Catalog::builtin())
-    }
-
-    pub fn model_spec<'a>(&self, catalog: &'a Catalog) -> Option<&'a ModelSpec> {
-        catalog.provider(&self.provider).and_then(|p| p.models.iter().find(|m| m.id == self.model))
-    }
-
     pub fn route_from_catalog(&self, catalog: &Catalog) -> Vec<(String, String)> {
         if self.pinned {
             return vec![(self.provider.clone(), self.model.clone())];

@@ -19,7 +19,8 @@ cấp API ổn định để viết chat app native trong môi trường Android
 > **Dữ liệu provider** được kiểm chứng trực tiếp từ API catalog ngày **2026-12-09**.
 > Danh sách model free thay đổi rất nhanh; luôn đọc lại `/models` trước khi build.
 >
-> **Build:** Rust host build + test trên CI (Linux/Windows/Android arm64).
+> **Build:** Rust host build + test trên CI (Linux/Windows/Android arm64); mỗi commit
+> lên `main` tự động phát hành **pre-release** kèm binary cho cả 3 nền tảng.
 
 ---
 
@@ -56,6 +57,30 @@ Mở dòng `link` in ra (dạng `http://127.0.0.1:8787/?token=...`) là vào th�
 
 Gói release gồm binary `harness-host` (single binary).
 
+### Pre-release (mỗi commit)
+
+Mỗi commit lên `main` được build và phát hành rolling pre-release tại:
+
+<https://github.com/manhduonghn/free-agent-harness/releases/tag/pre-release>
+
+Tải trực tiếp:
+
+| Nền tảng | Link |
+| --- | --- |
+| Linux x86_64 | <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-linux-x86_64.tar.gz> |
+| Android arm64 | <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-android-aarch64.tar.gz> |
+| Windows x86_64 | <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-windows-x86_64.zip> |
+| SHA256 | <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/SHA256SUMS.txt> |
+
+Cài pre-release (bản mới nhất của `main`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
+  | bash -s -- --version pre-release
+```
+
+Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.1`).
+
 CLI:
 
 ```bash
@@ -82,10 +107,11 @@ Chọn workspace / bản cụ thể:
 curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
   | bash -s -- --workspace /duong/dan/repo
 curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
-  | bash -s -- --version v0.1.0
+  | bash -s -- --version pre-release
 ```
 
-Link có token nên chỉ dùng cho loopback (đừng chia sẻ). Windows tải `.zip` từ Releases.
+Link có token nên chỉ dùng cho loopback (đừng chia sẻ). Windows tải `.zip` từ
+[pre-release](https://github.com/manhduonghn/free-agent-harness/releases/tag/pre-release).
 
 ### Từ source
 

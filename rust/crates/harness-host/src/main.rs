@@ -26,11 +26,9 @@ mod verify;
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use config::{Catalog, Settings};
 use core::NativeCore;

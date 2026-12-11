@@ -101,3 +101,10 @@
   phát hành tag mới (v0.1.1) để workflow Release build/upload asset; sau đó rerun job
   Installer (lần chạy đầu trên tag có thể race với release đang build).
 - `gh run rerun <id> --failed` đủ để xanh lại job installer sau khi asset đã có.
+- CI \"đỏ vô dụng\" thường do job kiểm tra artifact release (404) chứ không phải code; nên
+  tách kiểm tra code khỏi kiểm tra phát hành, hoặc để workflow release tự tạo artifact.
+- Rolling pre-release dùng tag cố định (`pre-release`) cần xoá release + tag cũ
+  (`gh release delete --cleanup-tag`) rồi `gh release create --target` lại; link tải ổn định
+  nhưng asset bị thay mỗi commit.
+- Dead code trên binary crate: item chỉ dùng trong test nên gate `#[cfg(test)]` thay vì
+  `#[allow(dead_code)]` để build release sạch warning.

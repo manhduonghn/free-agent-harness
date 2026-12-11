@@ -41,6 +41,8 @@ jobs:
           fi
       - name: Build UI into harness-host
         run: cargo build --release --manifest-path rust/Cargo.toml --bin harness-host
+      - name: Install script syntax
+        run: bash -n install.sh
 
   android-arm64:
     name: Android arm64 (build harness-host)
@@ -75,17 +77,3 @@ jobs:
             --target aarch64-linux-android
           ls -lh rust/target/aarch64-linux-android/release/harness-host
           file rust/target/aarch64-linux-android/release/harness-host
-
-  installer:
-    name: Installer (Linux x86_64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Syntax check
-        run: bash -n install.sh
-      - name: Install from latest release
-        shell: bash
-        run: |
-          bash install.sh --no-start --dir "$RUNNER_TEMP/fh-bin"
-          "$RUNNER_TEMP/fh-bin/harness" --version
-          "$RUNNER_TEMP/fh-bin/harness-host" --version

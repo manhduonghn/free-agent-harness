@@ -986,11 +986,6 @@ fn clamp_chars(text: &str, limit: usize) -> String {
     format!("{head}\n[tool output truncated for context]")
 }
 
-fn estimate_tokens(text: &str, chars_per_token: f64) -> usize {
-    let ratio = chars_per_token.max(1.0);
-    ((text.chars().count() as f64) / ratio).max(1.0) as usize
-}
-
 fn message_tokens(message: &Json, chars_per_token: f64) -> usize {
     let mut total = message
         .get("content")
