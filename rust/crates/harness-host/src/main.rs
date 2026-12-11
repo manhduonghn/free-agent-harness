@@ -76,6 +76,7 @@ fn run(args: &[String]) -> Result<u8, String> {
         "health" => cmd_health(&args[1..]),
         "memory" => cmd_memory(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
+        "repair" | "fix" => cmd_repair(&args[1..]),
         "serve" | "web" | "app" | "ui" | "chat" => cmd_serve(&args[1..]),
         "run" => cmd_run(&args[1..]),
         "core" => cmd_core(&args[1..]),
@@ -650,18 +651,24 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
 
 fn cmd_doctor(args: &[String]) -> Result<u8, String> {
     let mut workdir: Option<PathBuf> = None;
+    let mut network = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "-C" | "--workdir" | "--root" => {
                 workdir = Some(PathBuf::from(take_value(args, &mut index, "--workdir")?));
             }
+            "--network" | "--check-network" => {
+                network = true;
+                index += 1;
+            }
             "-h" | "--help" => {
                 println!(
-                    "harness-host doctor [-C DIR]\n\
+                    "harness-host doctor [-C DIR] [--network]\n\
                      \n\
                      In phiên bản, workspace, model, approval và báo cáo toolchain:\n\
                      tool đã có/thiếu, package manager, lệnh cài gợi ý.\n\
+                     --network: gửi request HTTPS thật để phát hiện curl hỏng lúc gọi.\n\
                      Không tự cài gì."
                 );
                 return Ok(0);
@@ -713,6 +720,107 @@ fn cmd_doctor(args: &[String]) -> Result<u8, String> {
         println!("memory        : tắt");
     }
     println!("{}", crate::brain::environment_report(&settings.workdir));
+    let probe_url = env::var("HARNESS_CHECK_URL")
+        .unwrap_or_else(|_| "https://api.github.com/".to_string());
+    println!("## Transport mạng");
+    if network {
+        println!("- kiểm tra thật tới {probe_url}");
+    } else {
+        println!("- kiểm tra cục bộ; dùng `harness doctor --network` để gửi request HTTPS thật");
+    }
+    let reports = http::transport_report(network, &probe_url);
+    for line in transport_lines(&reports) {
+        println!("{line}");
+    }
+    // Chỉ coi là "curl hỏng" khi curl thường thất bại. Curl sạch môi trường
+    // lỗi trong khi curl thường chạy được chỉ nghĩa là máy cần LD_LIBRARY_PATH,
+    // không phải lỗi cần sửa.
+    let curl_bad = reports
+        .iter()
+        .any(|report| report.name == "curl" && !report.available);
+    let any_ok = reports.iter().any(|report| report.available);
+    if curl_bad || !any_ok {
+        println!("- gợi ý: {}", http::repair_hint(true));
+        if any_ok {
+            println!("- có thể chạy `harness repair` để tự cập nhật bằng transport còn tốt");
+        }
+    }
+    Ok(0)
+}
+
+fn transport_lines(reports: &[http::TransportReport]) -> Vec<String> {
+    reports
+        .iter()
+        .map(|report| {
+            format!(
+                "- {} {}: {}",
+                if report.available { "✓" } else { "✗" },
+                report.name,
+                report.detail
+            )
+        })
+        .collect()
+}
+
+fn cmd_repair(args: &[String]) -> Result<u8, String> {
+    let mut allow_update = true;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--no-update" => {
+                allow_update = false;
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness repair [--no-update]\n\
+                     \n\
+                     Kiểm tra transport HTTPS thật. Nếu curl hỏng nhưng còn transport\n\
+                     khác (openssl/curl sạch môi trường), tự chạy `harness update`.\n\
+                     Nếu không transport nào chạy được, in lệnh sửa theo package manager."
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ repair không hỗ trợ: {other}")),
+        }
+    }
+    let probe_url = env::var("HARNESS_CHECK_URL")
+        .unwrap_or_else(|_| "https://api.github.com/".to_string());
+    println!("Kiểm tra transport tới {probe_url} ...");
+    let reports = http::transport_report(true, &probe_url);
+    for line in transport_lines(&reports) {
+        println!("{line}");
+    }
+    let working: Vec<&str> = reports
+        .iter()
+        .filter(|report| report.available)
+        .map(|report| report.name)
+        .collect();
+    if working.is_empty() {
+        eprintln!("Không transport nào gọi được HTTPS.");
+        eprintln!("Gợi ý: {}", http::repair_hint(true));
+        return Ok(1);
+    }
+    let curl_bad = reports
+        .iter()
+        .any(|report| report.name == "curl" && !report.available);
+    if !curl_bad {
+        println!("Transport ổn ({}). Không cần sửa.", working.join(", "));
+        return Ok(0);
+    }
+    if !allow_update {
+        println!(
+            "curl lỗi nhưng còn: {}. Chạy `harness update` để lấy bản mới.",
+            working.join(", ")
+        );
+        return Ok(0);
+    }
+    println!(
+        "curl lỗi; đang tự cập nhật qua: {} ...",
+        working.join(", ")
+    );
+    cmd_update(&["--no-start".to_string()])?;
+    println!("Đã cập nhật. Chạy lại lệnh vừa dùng để áp dụng bản mới.");
     Ok(0)
 }
 
@@ -981,8 +1089,8 @@ fn cmd_update(args: &[String]) -> Result<u8, String> {
         }
         Err(message) => {
             return Err(format!(
-                "tải install.sh thất bại qua {transport_name}: {message}\n\
-                 Gợi ý Termux: pkg upgrade; pkg install curl openssl"
+                "tải install.sh thất bại qua {transport_name}: {message}\nGợi ý: {}",
+                http::repair_hint(true)
             ))
         }
     };
@@ -1112,7 +1220,8 @@ fn print_help() {
            harness models                   liệt kê provider/model free\n\
            harness health [--json] [--reset]\n\
            harness memory [từ khoá] [cờ]     xem/tìm/ghi/xoá trí nhớ L1–L3\n\
-           harness doctor [-C DIR]          kiểm tra workspace + toolchain\n\
+           harness doctor [-C DIR]          kiểm tra workspace + toolchain (+ --network)\n\
+           harness repair [--no-update]     tự kiểm tra TLS và cập nhật nếu curl hỏng\n\
            harness update [--version vX]    cập nhật binary từ GitHub Releases\n\
            harness core [--json]             tự kiểm tra compute core (Rust)\n\
          \n\

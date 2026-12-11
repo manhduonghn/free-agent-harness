@@ -22,9 +22,18 @@ cargo build --release -p harness-host
 ./target/release/harness-host serve --port 8787 -C /duong/dan/repo
 ```
 
-Provider HTTPS dùng `curl`, tự chuyển sang `openssl s_client` nếu curl hỏng,
-rồi TCP cho `http://` nội bộ. Ép transport bằng `HARNESS_HTTP=tcp|curl|openssl`;
-`HARNESS_CURL` / `HARNESS_OPENSSL` đổi binary, `HARNESS_CAFILE` chỉ file CA.
+Provider HTTPS dùng chuỗi transport `curl → curl sạch LD_LIBRARY_PATH →
+openssl s_client → TCP (chỉ http://)`. Lỗi linker/curl hỏng được phát hiện lúc
+gọi thật, không chỉ lúc `--version`. Ép transport bằng
+`HARNESS_HTTP=tcp|curl|openssl`; `HARNESS_CURL` / `HARNESS_OPENSSL` đổi binary,
+`HARNESS_CAFILE` (hoặc `SSL_CERT_FILE` / `CURL_CA_BUNDLE`) chỉ file CA.
+
+Chẩn đoán và tự sửa:
+
+```bash
+./target/release/harness-host doctor --network
+./target/release/harness-host repair
+```
 
 ## Lệnh
 
@@ -33,7 +42,8 @@ rồi TCP cho `http://` nội bộ. Ép transport bằng `HARNESS_HTTP=tcp|curl|
 - `harness models` — in provider/model free.
 - `harness health [--json] [--reset]` — xem/reset health.
 - `harness memory ...` — quản lý bộ nhớ L1-L3.
-- `harness doctor` — kiểm tra môi trường.
+- `harness doctor [--network]` — kiểm tra môi trường và transport TLS.
+- `harness repair [--no-update]` — chẩn đoán curl/TLS, tự update nếu còn transport tốt.
 - `harness core [--json]` — tự kiểm tra compute core Rust (in-process).
 
 ## Cấu hình

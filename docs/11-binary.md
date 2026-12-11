@@ -1,6 +1,6 @@
 # Binary tải sẵn
 
-## Cài bằng một lệnh (Termux / Linux x86_64)
+## Cài bằng một lệnh (Android/Termux, Linux x86_64/arm64)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
@@ -8,9 +8,10 @@ curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main
 
 Script sẽ:
 
-1. Nhận diện Termux (Android arm64) hoặc Linux x86_64.
+1. Nhận diện libc (bionic/glibc/musl) và kiến trúc: Android arm64, Linux
+   x86_64 hoặc Linux arm64 (glibc, ví dụ Ubuntu/proot trên Android).
 2. Tải binary mới nhất từ GitHub Releases và đối chiếu SHA256.
-3. Cài `harness-host` vào `$PREFIX/bin` (Termux) hoặc `~/.local/bin`.
+3. Cài `harness` vào `$PREFIX/bin` (Termux), `/usr/local/bin` hoặc `~/.local/bin`.
 4. Mở server tại thư mục hiện tại và in **link kèm mật khẩu**.
 
 Chỉ cài, không chạy:
@@ -32,10 +33,11 @@ Tùy chọn:
 ... | bash -s -- --dir "$HOME/bin"
 ```
 
-Nếu máy chưa có `curl`, script tự chạy `pkg install -y curl` trên Termux.
+Nếu máy chưa có `curl`/`wget`, script thử sửa bằng package manager có mặt
+(`pkg`, `apt-get`, `dnf`, `pacman`, `apk`, `brew`), không mặc định chỉ Termux.
 
-Cập nhật lên bản mới: chạy lại đúng lệnh cài. Gỡ: `rm "$PREFIX/bin/harness-host"`
-(hoặc `rm ~/.local/bin/harness-host` trên Linux).
+Cập nhật lên bản mới: chạy lại đúng lệnh cài hoặc `harness update`. Gỡ:
+`rm "$PREFIX/bin/harness"` (hoặc `rm ~/.local/bin/harness` trên Linux).
 
 ---
 
@@ -46,13 +48,15 @@ riêng. Cả hai đều có binary cho:
 | Nền tảng | Asset | Ghi chú |
 | --- | --- | --- |
 | Linux x86_64 | `harness-host-linux-x86_64.tar.gz` | glibc, chạy trên Ubuntu/Debian/Fedora |
-| Android arm64 | `harness-host-android-aarch64.tar.gz` | Termux/Android aarch64, API 24+ |
+| Linux arm64 | `harness-host-linux-aarch64.tar.gz` | glibc arm64, Ubuntu/proot trên Android, server arm64 |
+| Android arm64 | `harness-host-android-aarch64.tar.gz` | Termux hoặc app đóng gói Termux, bionic/API 24+ |
 | Windows x86_64 | `harness-host-windows-x86_64.zip` | Windows 10/11, cần `curl` có sẵn |
 
 Tải pre-release (link ổn định, cập nhật mỗi commit):
 
 - Trang: <https://github.com/manhduonghn/free-agent-harness/releases/tag/pre-release>
 - Linux: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-linux-x86_64.tar.gz>
+- Linux arm64: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-linux-aarch64.tar.gz>
 - Android: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-android-aarch64.tar.gz>
 - Windows: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/harness-host-windows-x86_64.zip>
 - SHA256: <https://github.com/manhduonghn/free-agent-harness/releases/download/pre-release/SHA256SUMS.txt>
@@ -150,9 +154,9 @@ cargo build --release -p harness-host --target aarch64-linux-android
 ```
 
 Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml). Job
-`linux` chạy test trước khi build; `android`/`windows` chỉ build release.
+`linux` chạy test trước khi build; `linux_arm64`/`android`/`windows` chỉ build release.
 
-## 6. Sự cố TLS trên Termux (curl hỏng)
+## 6. Sự cố TLS / curl hỏng
 
 Nếu log có dạng:
 
@@ -161,16 +165,30 @@ kết nối đóng trước khi có response: CANNOT LINK EXECUTABLE "curl":
 cannot locate symbol "SSL_set_quic_tls_early_data_enabled" referenced by ".../libcurl.so"
 ```
 
-thì `curl` của Termux đang lệch phiên bản với `libssl`/`libcurl`. Harness tự
-chuyển sang `openssl s_client` khi curl không chạy được, và bỏ
-`LD_LIBRARY_PATH`/`LD_PRELOAD` khi gọi curl/openssl để tránh lấy nhầm thư viện
-của môi trường khác. Nếu vẫn lỗi, cài hoặc nâng cấp rồi thử lại:
+thì `curl` đang lệch phiên bản với `libssl`/`libcurl`, hoặc môi trường
+Android/proot đang trỏ `LD_LIBRARY_PATH` vào bộ thư viện khác. Harness:
+
+- thử `curl` thường, rồi `curl` với `LD_LIBRARY_PATH`/`LD_PRELOAD` đã bỏ,
+  rồi `openssl s_client`, rồi TCP cho `http://`;
+- kiểm tra thật bằng request HTTPS (không chỉ `curl --version`).
+
+Kiểm tra và tự sửa:
 
 ```bash
+harness doctor --network   # chẩn đoán transport + gợi ý theo package manager
+harness repair             # nếu curl hỏng nhưng còn transport tốt: tự update
+harness repair --no-update # chỉ chẩn đoán
+```
+
+Nếu vẫn lỗi, cài/nâng cấp theo package manager thực có trên máy:
+
+```bash
+# Android/Termux
 pkg upgrade
 pkg reinstall curl openssl
-curl --version
-openssl version
+
+# Ubuntu/Debian (kể cả proot trên Android)
+sudo apt-get install --reinstall curl openssl
 ```
 
 Nếu cần cài lại harness mà `curl` vẫn hỏng, dùng `wget` hoặc `harness update`:
@@ -180,18 +198,20 @@ wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/
 harness update
 ```
 
-`install.sh` và `harness update` tự kiểm tra HTTPS thật rồi mới dùng curl, nên
-không chết theo curl hỏng.
+`install.sh` và `harness update` tự kiểm tra HTTPS thật rồi mới chọn curl/wget,
+nên không chết theo curl hỏng.
 
 Có thể ép transport để kiểm tra:
 
 ```bash
 HARNESS_HTTP=openssl harness run "xin chào"
 HARNESS_HTTP=curl harness run "xin chào"
-HARNESS_CAFILE="$PREFIX/etc/tls/cert.pem" harness run "xin chào"
+harness doctor --network
 ```
 
-`HARNESS_HTTP=tcp` chỉ dùng cho endpoint `http://` nội bộ (không có TLS).
+`HARNESS_CAFILE` chỉ cần khi CA không nằm ở đường dẫn chuẩn; harness cũng đọc
+`SSL_CERT_FILE` và `CURL_CA_BUNDLE`. `HARNESS_HTTP=tcp` chỉ dùng cho endpoint
+`http://` nội bộ (không có TLS).
 
 ## 7. Giới hạn
 

@@ -127,3 +127,13 @@
   `/system/bin/curl` sẽ chết linker. Vì vậy luôn thử thêm một CurlTransport
   `clean_env` (bỏ `LD_LIBRARY_PATH`/`LD_PRELOAD`) và không loại transport khỏi
   chuỗi chỉ vì `--version` lỗi.
+- `uname -o` trả `Android` cả khi chạy Ubuntu trong proot, nên không đủ để chọn
+  binary bionic; phải dò libc (`getconf GNU_LIBC_VERSION`, `ldd --version`,
+  `/system/bin/linker64`) rồi mới chọn bionic/glibc/musl.
+- Binary Rust target `*-unknown-linux-gnu` không chạy trên Alpine/musl; cần báo
+  rõ thay vì để người dùng gặp lỗi "not found" khó hiểu.
+- Tự update ngay trong đường request của agent là nguy hiểm (đổi binary đang
+  chạy, có thể lặp); tách thành lệnh `harness repair` để người dùng chủ động,
+  còn lỗi transport chỉ in gợi ý.
+- Chẩn đoán `curl --version` không phát hiện lỗi linker xảy ra lúc exec HTTPS;
+  `doctor --network` phải gửi request thật.

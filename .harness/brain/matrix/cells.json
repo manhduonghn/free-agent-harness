@@ -78,6 +78,19 @@
         "`config/harness.toml`: search enabled=true, fetch enabled=false, allow_private=false, timeout_ms=20000."
       ],
       "outcome": "`search` dùng được ngay; `fetch` phải bật trong config. Chưa chạy được `cargo test` trong phiên này vì môi trường không có cargo/rustc — cần kiểm chứng lại trên máy có toolchain."
+    },
+    {
+      "id": "cell-2026-12-11-002",
+      "created_at": "2026-12-11",
+      "problem": "Harness hardcode gợi ý Termux và chỉ nhận diện Android qua `uname -o`, nên sai/không dùng được trên Ubuntu/proot arm64 hoặc máy dùng package manager khác; người dùng muốn harness tự nhận biết curl hỏng để tự sửa/cập nhật.",
+      "hypothesis": "Dò package manager + libc thực tế, thêm chẩn đoán mạng thật (`doctor --network`) và lệnh `repair` tự update qua transport còn tốt sẽ xử lý được nhiều môi trường Android/Linux mà không thêm dependency.",
+      "action": "Thêm `repair_hint`/`package_manager` trong http.rs, `TransportReport` + `transport_report`, `harness doctor --network`, `harness repair [--no-update]`; `install.sh` dò libc, thêm asset linux-aarch64 glibc, sửa downloader theo nhiều package manager; thêm job `linux_arm64` vào release.yml; cập nhật docs/memory.",
+      "evidence": [
+        "`bash -n install.sh` và `git diff --check` sạch tại máy Android arm64.",
+        "Không có cargo/rustc cục bộ; compile/test phải xác nhận qua GitHub Actions (CI + release).",
+        "Chỉ coi curl hỏng khi curl thường thất bại, tránh update nhầm khi curl sạch lỗi do môi trường cần LD_LIBRARY_PATH."
+      ],
+      "outcome": "Đang chờ CI xác nhận build/test; nếu xanh sẽ phát hành v0.1.4 kèm asset linux-aarch64."
     }
   ]
 }

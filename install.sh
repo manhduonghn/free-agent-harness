@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Cài `harness` (binary) cho Termux / Linux x86_64 bằng một lệnh.
+# Cài `harness` (binary) cho Android (Termux/bionic) và Linux (x86_64/arm64).
 #
 #   curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 #
-# Nếu curl hỏng (Termux lệch libcurl/libssl), dùng wget:
+# Nếu curl hỏng (lệch libcurl/libssl), dùng wget:
 #   wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 #
 # Mặc định script tải binary mới nhất từ GitHub Releases, kiểm tra SHA256, cài
-# vào $PREFIX/bin (Termux) hoặc ~/.local/bin, rồi mở server luôn tại thư mục
-# hiện tại để in ra link kèm mật khẩu.
+# vào $PREFIX/bin, /usr/local/bin hoặc ~/.local/bin, rồi mở server tại thư mục hiện tại để
+# in ra link kèm mật khẩu.
 #
 # Cờ:
 #   --no-start        chỉ cài, không chạy server
-#   --dir DIR         thư mục cài binary (mặc định $PREFIX/bin hoặc ~/.local/bin)
+#   --dir DIR         thư mục cài binary (mặc định $PREFIX/bin, /usr/local/bin hoặc ~/.local/bin)
 #   --workspace DIR   workspace cho server (mặc định thư mục hiện tại; --root là alias)
 #   --version TAG     cài bản cụ thể, ví dụ v0.1.0
 #   -h, --help        trợ giúp
@@ -59,23 +59,25 @@ die() {
 
 usage() {
     cat <<'EOF'
-Cài harness (Termux / Linux x86_64).
+Cài harness (Android/Termux, Linux x86_64/arm64).
 
 Dùng:
   install.sh [--no-start] [--dir DIR] [--workspace DIR] [--version TAG]
 
   --no-start        chỉ cài binary, không chạy server
-  --dir DIR         thư mục cài (mặc định $PREFIX/bin hoặc ~/.local/bin)
+  --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
-  --version TAG     bản cụ thể, ví dụ v0.1.0
+  --version TAG     bản cụ thể, ví dụ v0.1.3
   -h, --help        trợ giúp
 
-Ví dụ một lệnh trên Termux:
+Ví dụ trên Termux/Android:
   curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 
-Nếu curl hỏng, thay bằng wget:
+Trên Ubuntu/proot:
   wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
+
+Nếu curl hỏng, thay bằng wget như trên.
 EOF
 }
 
@@ -120,30 +122,63 @@ os="$(uname -s)"
 arch="$(uname -m)"
 kernel="$(uname -o 2>/dev/null || true)"
 
+# Phân biệt bionic (Android/Termux, kể cả app khác đóng gói Termux) với glibc
+# (Ubuntu/Debian proot trên Android, máy Linux arm64...). Không đoán chỉ dựa
+# vào `uname -o` vì Ubuntu trong proot vẫn thấy kernel Android.
+detect_libc() {
+    if command -v getconf >/dev/null 2>&1 \
+        && getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+        printf 'glibc'
+    elif command -v ldd >/dev/null 2>&1 \
+        && ldd --version 2>&1 | grep -qi 'musl'; then
+        printf 'musl'
+    elif command -v ldd >/dev/null 2>&1 \
+        && ldd --version 2>&1 | grep -qi 'GNU C Library\|GLIBC'; then
+        printf 'glibc'
+    elif [ -e /system/bin/linker64 ] || [ "$kernel" = "Android" ]; then
+        printf 'bionic'
+    else
+        printf 'unknown'
+    fi
+}
+
+libc="$(detect_libc)"
+
 case "$os" in
     Linux)
         if [ "$arch" = "aarch64" ] || [ "$arch" = "arm64" ]; then
-            if [ "$kernel" != "Android" ]; then
-                die "Linux arm64 chưa có binary phát hành; dùng bản Linux x86_64 hoặc tự build từ rust/."
-            fi
-            asset="android-aarch64"
-            platform="Android arm64"
+            case "$libc" in
+                bionic)
+                    asset="android-aarch64"
+                    platform="Android arm64 (bionic)"
+                    ;;
+                glibc)
+                    asset="linux-aarch64"
+                    platform="Linux arm64 (glibc)"
+                    ;;
+                *)
+                    die "Linux arm64 ($libc) chưa có binary phát hành; tự build từ rust/ hoặc dùng Termux/proot glibc."
+                    ;;
+            esac
         elif [ "$arch" = "x86_64" ] || [ "$arch" = "amd64" ]; then
+            if [ "$libc" = "musl" ]; then
+                die "Linux x86_64 dùng musl (Alpine) chưa có binary phát hành; tự build từ rust/ hoặc dùng bản glibc."
+            fi
             asset="linux-x86_64"
             platform="Linux x86_64"
         else
-            die "chưa hỗ trợ kiến trúc $arch (chỉ có Android arm64 và Linux x86_64)."
+            die "chưa hỗ trợ kiến trúc $arch (có Android arm64, Linux x86_64, Linux arm64 glibc)."
         fi
         ;;
     *)
-        die "script này chỉ chạy trên Termux/Linux. Windows tải file .zip tại https://github.com/$REPO/releases/latest"
+        die "script này chạy trên Linux/Android (Termux, proot Ubuntu...). Windows tải file .zip tại https://github.com/$REPO/releases/latest"
         ;;
 esac
 
 # -- công cụ tải / giải nén --------------------------------------------
 
-# curl/wget có thể tồn tại nhưng hỏng (Termux lệch libcurl/libssl), nên phải
-# thử một request HTTPS thật thay vì chỉ kiểm tra `command -v`.
+# curl/wget có thể tồn tại nhưng hỏng (lệch libcurl/libssl, linker Android),
+# nên phải thử một request HTTPS thật thay vì chỉ kiểm tra `command -v`.
 probe_curl() {
     command -v curl >/dev/null 2>&1 || return 1
     curl -fsS --connect-timeout 10 -o /dev/null \
@@ -156,28 +191,76 @@ probe_wget() {
         "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
 }
 
+# Package manager nào có mặt thì dùng, không giả định Termux.
+pm=""
+for candidate in pkg apt-get dnf pacman apk brew; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+        pm="$candidate"
+        break
+    fi
+done
+
+tool_hint() { # tool
+    case "$pm" in
+        pkg) printf 'pkg install %s' "$1" ;;
+        apt-get) printf 'sudo apt-get install %s' "$1" ;;
+        dnf) printf 'sudo dnf install %s' "$1" ;;
+        pacman) printf 'sudo pacman -S %s' "$1" ;;
+        apk) printf 'sudo apk add %s' "$1" ;;
+        brew) printf 'brew install %s' "$1" ;;
+        *) printf 'cài %s' "$1" ;;
+    esac
+}
+
+repair_downloader() {
+    case "$pm" in
+        pkg)
+            pkg upgrade -y curl openssl || pkg install -y curl openssl
+            ;;
+        apt-get)
+            [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
+                && apt-get install -y --reinstall curl openssl
+            ;;
+        dnf)
+            [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
+                && dnf install -y curl openssl
+            ;;
+        pacman)
+            [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
+                && pacman -S --noconfirm curl openssl
+            ;;
+        apk)
+            [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
+                && apk add --no-cache curl openssl
+            ;;
+        brew)
+            brew install curl openssl
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 if probe_curl; then
     DL=curl
 elif probe_wget; then
     DL=wget
-elif [ "$kernel" = "Android" ] && command -v pkg >/dev/null 2>&1; then
-    say "curl/wget chưa dùng được, đang sửa bằng pkg..."
-    # Lỗi hay gặp: libcurl mới hơn libssl sau khi nâng cấp nửa chừng.
-    pkg upgrade -y curl openssl >/dev/null 2>&1 \
-        || pkg install -y curl openssl >/dev/null 2>&1 \
-        || die "không cài được curl; chạy: pkg upgrade && pkg install curl openssl"
+elif [ -n "$pm" ]; then
+    say "curl/wget chưa dùng được; thử sửa bằng $pm..."
+    repair_downloader >/dev/null 2>&1 || true
     if probe_curl; then
         DL=curl
     elif probe_wget; then
         DL=wget
     else
-        die "curl vẫn hỏng sau khi cài. Chạy: pkg upgrade; pkg reinstall curl openssl"
+        die "vẫn không tải được. Chạy thủ công: $(tool_hint curl); $(tool_hint openssl), rồi thử lại."
     fi
 else
-    die "cần curl hoặc wget chạy được. Termux: pkg install curl openssl"
+    die "cần curl hoặc wget chạy được. Chạy: $(tool_hint curl)"
 fi
 
-command -v tar >/dev/null 2>&1 || die "cần tar để giải nén. Termux: pkg install tar"
+command -v tar >/dev/null 2>&1 || die "cần tar để giải nén. Chạy: $(tool_hint tar)"
 
 fetch_file() { # url dest
     if [ "$DL" = curl ]; then

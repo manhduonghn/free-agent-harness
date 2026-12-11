@@ -154,3 +154,21 @@
   `pkg upgrade curl openssl` rồi thử lại, cuối cùng mới báo lỗi kèm lệnh sửa.
 - `harness update` tải `install.sh` bằng `http::detect()` (curl → openssl → tcp)
   thay vì tự dựng lệnh `curl | bash`, để đường update không chết chung với curl.
+
+## 2026-12-11 — Sửa transport không giả định Termux, có repair tự update
+
+- `http::repair_hint(linker_error)` dò package manager thực có mặt
+  (`pkg`, `apt-get`, `dnf`, `pacman`, `apk`, `brew`, `winget`, `choco`) thay vì
+  in cứng lệnh Termux; dùng trong lỗi transport, `update` và `doctor`.
+- Thêm `harness doctor --network`: gửi request HTTPS thật (không chỉ
+  `curl --version`) tới `HARNESS_CHECK_URL` (mặc định api.github.com) để phát
+  hiện curl chết linker lúc gọi.
+- Thêm `harness repair [--no-update]`: nếu curl thường hỏng nhưng còn transport
+  tốt (curl sạch LD_LIBRARY_PATH/openssl) thì tự chạy `harness update`; nếu
+  không còn transport nào thì chỉ in lệnh sửa. Không tự update trong lúc đang
+  chạy request của agent — chỉ gợi ý `harness repair`.
+- Chỉ coi "curl hỏng" khi curl thường thất bại; transport curl sạch lỗi trong
+  khi curl thường chạy được chỉ nghĩa là môi trường cần LD_LIBRARY_PATH.
+- `install.sh` nhận diện libc (bionic/glibc/musl) thay vì chỉ `uname -o`; thêm
+  asset `linux-aarch64` (glibc) cho Ubuntu/proot arm64; chặn Alpine/musl x86_64
+  bằng thông báo rõ. Sửa downloader theo `pkg`/`apt-get`/`dnf`/`pacman`/`apk`/`brew`.

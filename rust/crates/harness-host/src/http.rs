@@ -137,6 +137,12 @@ pub trait Transport: Send + Sync {
     fn supports(&self, _url: &str) -> bool {
         true
     }
+
+    /// Có sẵn sàng để thử không. Mặc định coi như có; curl/openssl override
+    /// bằng cách chạy `--version`.
+    fn available(&self) -> bool {
+        true
+    }
 }
 
 // -- parse URL ---------------------------------------------------------
@@ -524,11 +530,19 @@ impl CurlTransport {
 
 impl Transport for CurlTransport {
     fn name(&self) -> &'static str {
-        "curl"
+        if self.clean_env {
+            "curl (sạch LD_LIBRARY_PATH)"
+        } else {
+            "curl"
+        }
     }
 
     fn supports(&self, url: &str) -> bool {
         url.starts_with("http://") || url.starts_with("https://")
+    }
+
+    fn available(&self) -> bool {
+        CurlTransport::available(self)
     }
 
     fn execute(&self, request: &Request) -> Result<Response, String> {
@@ -677,6 +691,10 @@ impl Transport for OpenSslTransport {
         url.starts_with("https://")
     }
 
+    fn available(&self) -> bool {
+        OpenSslTransport::available(self)
+    }
+
     fn execute(&self, request: &Request) -> Result<Response, String> {
         let url = parse_url(&request.url)?;
         if url.scheme != "https" {
@@ -742,16 +760,28 @@ impl Transport for OpenSslTransport {
 
 /// File CA để `openssl` xác thực chứng chỉ; ưu tiên biến môi trường.
 fn ca_file() -> Option<String> {
-    if let Ok(path) = std::env::var("HARNESS_CAFILE") {
-        if !path.is_empty() {
-            return Some(path);
+    for key in ["HARNESS_CAFILE", "SSL_CERT_FILE", "CURL_CA_BUNDLE"] {
+        if let Ok(path) = std::env::var(key) {
+            if !path.is_empty() && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    // $PREFIX là chuẩn của môi trường kiểu Termux (cũng dùng được trên proot/Ubuntu
+    // nếu người dùng đặt biến), nhưng không giả định Termux là môi trường duy nhất.
+    if let Ok(prefix) = std::env::var("PREFIX") {
+        let candidate = std::path::PathBuf::from(prefix).join("etc/tls/cert.pem");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
         }
     }
     const CANDIDATES: &[&str] = &[
-        "/data/data/com.termux/files/usr/etc/tls/cert.pem",
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/ssl/cert.pem",
+        "/etc/ssl/ca-bundle.pem",
+        "/data/data/com.termux/files/usr/etc/tls/cert.pem",
+        "/usr/local/share/certs/ca-root-nss.crt",
     ];
     CANDIDATES
         .iter()
@@ -851,6 +881,10 @@ impl Transport for FallbackTransport {
         self.transports.iter().any(|transport| transport.supports(url))
     }
 
+    fn available(&self) -> bool {
+        self.transports.iter().any(|transport| transport.available())
+    }
+
     fn execute(&self, request: &Request) -> Result<Response, String> {
         let mut errors: Vec<String> = Vec::new();
         let mut tried = 0usize;
@@ -864,7 +898,7 @@ impl Transport for FallbackTransport {
                 Ok(response) => return Ok(response),
                 Err(err) => {
                     errors.push(format!("{}: {err}", transport.name()));
-                    if !should_fallback(&err) {
+                    if !is_transport_error(&err) {
                         break;
                     }
                 }
@@ -872,23 +906,25 @@ impl Transport for FallbackTransport {
         }
         if tried == 0 {
             return Err(format!(
-                "không có transport nào hỗ trợ {}; cài curl/openssl hoặc đặt HARNESS_CURL/HARNESS_OPENSSL",
+                "không có transport nào hỗ trợ {} (chỉ hỗ trợ http:// và https://)",
                 request.url
             ));
         }
         let mut message = format!("tất cả transport thất bại: {}", errors.join(" | "));
-        if errors.iter().any(|error| {
+        let has_linker_error = errors.iter().any(|error| {
             error.contains("CANNOT LINK EXECUTABLE") || error.contains("cannot locate symbol")
-        }) {
-            message.push_str(
-                "\nGợi ý Termux: chạy `pkg upgrade curl openssl` hoặc `pkg install openssl` để dùng TLS fallback.",
-            );
+        });
+        if errors.iter().any(|error| is_transport_error(error)) {
+            message.push_str("\nGợi ý: ");
+            message.push_str(&repair_hint(has_linker_error));
         }
         Err(message)
     }
 }
 
-fn should_fallback(error: &str) -> bool {
+/// Lỗi này có phải do transport (binary hỏng, linker, đóng kết nối trước
+/// response) — tức là có thể thử transport kế tiếp — hay do provider trả lỗi.
+pub fn is_transport_error(error: &str) -> bool {
     const MARKERS: &[&str] = &[
         "CANNOT LINK EXECUTABLE",
         "cannot locate symbol",
@@ -896,8 +932,125 @@ fn should_fallback(error: &str) -> bool {
         "không chạy được",
         "ghi body cho curl lỗi",
         "kết nối đóng trước khi có response",
+        "No such file or directory",
     ];
     MARKERS.iter().any(|marker| error.contains(marker))
+}
+
+/// Chẩn đoán một dòng cho `harness doctor` / `harness repair`.
+#[derive(Debug, Clone)]
+pub struct TransportReport {
+    pub name: &'static str,
+    pub available: bool,
+    pub detail: String,
+}
+
+/// Kiểm tra các transport. `network=false` chỉ chạy `--version` (nhanh, không
+/// cần mạng); `network=true` gửi request thật tới `probe_url`, nhờ đó phát hiện
+/// trường hợp curl qua `--version` nhưng chết linker khi gọi HTTPS.
+pub fn transport_report(network: bool, probe_url: &str) -> Vec<TransportReport> {
+    let curl = CurlTransport::default();
+    let curl_clean = CurlTransport::clean();
+    let openssl = OpenSslTransport::default();
+    let mut reports = vec![
+        report_transport(&curl, network, probe_url),
+        report_transport(&curl_clean, network, probe_url),
+        report_transport(&openssl, network, probe_url),
+    ];
+    reports.push(TransportReport {
+        name: "tcp",
+        available: !network,
+        detail: if network {
+            "chỉ http:// nội bộ (không TLS)".to_string()
+        } else {
+            "sẵn sàng cho http://".to_string()
+        },
+    });
+    reports
+}
+
+fn report_transport(transport: &dyn Transport, network: bool, probe_url: &str) -> TransportReport {
+    if !network {
+        let available = transport.available();
+        return TransportReport {
+            name: transport.name(),
+            available,
+            detail: if available {
+                "sẵn sàng (--version)".to_string()
+            } else {
+                "không chạy được (--version)".to_string()
+            },
+        };
+    }
+    if !transport.supports(probe_url) {
+        return TransportReport {
+            name: transport.name(),
+            available: false,
+            detail: "không hỗ trợ https".to_string(),
+        };
+    }
+    let request = Request::new("GET", probe_url).timeout(Duration::from_secs(6));
+    match transport.execute(&request) {
+        Ok(mut response) => {
+            let status = response.status;
+            let _ = response.read_all_capped(512);
+            TransportReport {
+                name: transport.name(),
+                available: true,
+                detail: format!("HTTP {status}"),
+            }
+        }
+        Err(error) => TransportReport {
+            name: transport.name(),
+            available: false,
+            detail: error,
+        },
+    }
+}
+
+/// Gợi ý sửa lỗi TLS/transport theo package manager thực có trên máy, không
+/// giả định Termux hay Android.
+pub fn repair_hint(linker_error: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match package_manager() {
+        Some("pkg") => parts.push("`pkg upgrade curl openssl` hoặc `pkg install curl openssl`".to_string()),
+        Some("apt-get") => parts.push("`sudo apt-get install --reinstall curl openssl`".to_string()),
+        Some("dnf") => parts.push("`sudo dnf install curl openssl`".to_string()),
+        Some("pacman") => parts.push("`sudo pacman -S curl openssl`".to_string()),
+        Some("apk") => parts.push("`sudo apk add curl openssl`".to_string()),
+        Some("brew") => parts.push("`brew install curl openssl`".to_string()),
+        Some("winget") => parts.push("`winget install cURL.cURL` và cài OpenSSL".to_string()),
+        Some("choco") => parts.push("`choco install curl openssl`".to_string()),
+        _ => parts.push(
+            "cài/nâng cấp curl hoặc openssl bằng package manager của hệ thống".to_string(),
+        ),
+    }
+    if linker_error {
+        parts.push("lỗi linker thường do lệch phiên bản thư viện, nên nâng cấp cả curl và openssl".to_string());
+    }
+    parts.push(
+        "chạy `harness repair` để tự cập nhật qua transport còn tốt, hoặc đặt \
+         `HARNESS_HTTP=openssl` / `HARNESS_CURL` / `HARNESS_OPENSSL`"
+            .to_string(),
+    );
+    parts.join("; ")
+}
+
+fn command_exists(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|dir| {
+        dir.join(name).is_file()
+            || (cfg!(windows) && dir.join(format!("{name}.exe")).is_file())
+    })
+}
+
+fn package_manager() -> Option<&'static str> {
+    ["pkg", "apt-get", "dnf", "pacman", "apk", "brew", "winget", "choco"]
+        .iter()
+        .copied()
+        .find(|name| command_exists(name))
 }
 
 // -- chọn transport -----------------------------------------------------
