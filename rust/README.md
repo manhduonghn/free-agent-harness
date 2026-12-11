@@ -43,7 +43,10 @@ Chẩn đoán và tự sửa:
 - `harness health [--json] [--reset]` — xem/reset health.
 - `harness memory ...` — quản lý bộ nhớ L1-L3.
 - `harness doctor [--network]` — kiểm tra môi trường và transport TLS.
-- `harness repair [--no-update]` — chẩn đoán curl/TLS, tự update nếu còn transport tốt.
+- `harness repair [--no-update] [--no-packages]` — chẩn đoán curl/TLS; tự cài
+  `openssl`/`curl` bằng package manager khi không transport nào chạy, rồi tự
+  update nếu còn transport tốt. `--no-update` chỉ chẩn đoán.
+  `HARNESS_REPAIR_CMD` đổi lệnh sửa gói.
 - `harness core [--json]` — tự kiểm tra compute core Rust (in-process).
 
 ## Cấu hình

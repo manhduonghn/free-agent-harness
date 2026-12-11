@@ -1013,10 +1013,14 @@ fn report_transport(transport: &dyn Transport, network: bool, probe_url: &str) -
 pub fn repair_hint(linker_error: bool) -> String {
     let mut parts: Vec<String> = Vec::new();
     match package_manager() {
-        Some("pkg") => parts.push("`pkg upgrade curl openssl` hoặc `pkg install curl openssl`".to_string()),
-        Some("apt-get") => parts.push("`sudo apt-get install --reinstall curl openssl`".to_string()),
-        Some("dnf") => parts.push("`sudo dnf install curl openssl`".to_string()),
-        Some("pacman") => parts.push("`sudo pacman -S curl openssl`".to_string()),
+        Some("pkg") => parts.push(
+            "`pkg install openssl curl` (pkg dùng libgnutls nên vẫn tải được dù curl hỏng); \
+             nếu vẫn lỗi: `pkg upgrade`"
+                .to_string(),
+        ),
+        Some("apt-get") => parts.push("`sudo apt-get install -y openssl curl`".to_string()),
+        Some("dnf") => parts.push("`sudo dnf install -y openssl curl`".to_string()),
+        Some("pacman") => parts.push("`sudo pacman -S --noconfirm openssl curl`".to_string()),
         Some("apk") => parts.push("`sudo apk add curl openssl`".to_string()),
         Some("brew") => parts.push("`brew install curl openssl`".to_string()),
         Some("winget") => parts.push("`winget install cURL.cURL` và cài OpenSSL".to_string()),
@@ -1026,7 +1030,11 @@ pub fn repair_hint(linker_error: bool) -> String {
         ),
     }
     if linker_error {
-        parts.push("lỗi linker thường do lệch phiên bản thư viện, nên nâng cấp cả curl và openssl".to_string());
+        parts.push(
+            "lỗi linker thường do libcurl cần libssl mới hơn: nâng `openssl` trước, \
+             rồi cài lại `curl`"
+                .to_string(),
+        );
     }
     parts.push(
         "chạy `harness repair` để tự cập nhật qua transport còn tốt, hoặc đặt \
@@ -1051,6 +1059,119 @@ fn package_manager() -> Option<&'static str> {
         .iter()
         .copied()
         .find(|name| command_exists(name))
+}
+
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .ok()
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|uid| uid.trim() == "0")
+        .unwrap_or(false)
+}
+
+/// Lệnh sửa gói theo package manager: cài/nâng `openssl` (libssl) và `curl`.
+/// Trả về danh sách (program, args) chạy lần lượt.
+fn repair_commands(pm: &str) -> Vec<(String, Vec<String>)> {
+    // Termux không cần root; các distro thì có thể cần sudo.
+    let sudo = matches!(pm, "apt-get" | "dnf" | "pacman" | "apk")
+        && !is_root()
+        && command_exists("sudo");
+    let mut commands: Vec<(String, Vec<String>)> = Vec::new();
+    let mut push = |program: &str, args: &[&str]| {
+        let mut parts: Vec<String> = Vec::new();
+        if sudo {
+            parts.push("sudo".to_string());
+        }
+        parts.push(program.to_string());
+        parts.extend(args.iter().map(|arg| arg.to_string()));
+        commands.push((parts[0].clone(), parts[1..].to_vec()));
+    };
+    match pm {
+        "pkg" => {
+            push("pkg", &["update", "-y"]);
+            push("pkg", &["install", "-y", "openssl", "curl"]);
+        }
+        "apt-get" => {
+            push("apt-get", &["update"]);
+            push("apt-get", &["install", "-y", "openssl", "curl"]);
+        }
+        "dnf" => {
+            push("dnf", &["makecache"]);
+            push("dnf", &["install", "-y", "openssl", "curl"]);
+        }
+        "pacman" => {
+            push("pacman", &["-Sy", "--noconfirm", "openssl", "curl"]);
+        }
+        "apk" => {
+            push("apk", &["update"]);
+            push("apk", &["add", "curl", "openssl"]);
+        }
+        "brew" => {
+            push("brew", &["install", "curl", "openssl"]);
+        }
+        _ => {}
+    }
+    commands
+}
+
+/// Tự sửa lệch phiên bản `libcurl`/`libssl` khi không transport nào chạy được.
+/// Chỉ chạy khi người dùng gọi `harness repair`; có thể đổi bằng
+/// `HARNESS_REPAIR_CMD` (ví dụ để dùng lệnh riêng của môi trường).
+pub fn repair_packages() -> Result<String, String> {
+    if let Ok(custom) = std::env::var("HARNESS_REPAIR_CMD") {
+        let custom = custom.trim().to_string();
+        if !custom.is_empty() {
+            let status = if cfg!(windows) {
+                Command::new("cmd").arg("/C").arg(&custom).status()
+            } else {
+                Command::new("sh").arg("-c").arg(&custom).status()
+            }
+            .map_err(|err| format!("không chạy được HARNESS_REPAIR_CMD: {err}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "HARNESS_REPAIR_CMD thất bại (exit {:?})",
+                    status.code()
+                ));
+            }
+            return Ok(custom);
+        }
+    }
+    let pm = package_manager().ok_or_else(|| {
+        "không tìm thấy package manager; cài `openssl` và `curl` thủ công".to_string()
+    })?;
+    let commands = repair_commands(pm);
+    if commands.is_empty() {
+        return Err(format!(
+            "chưa hỗ trợ tự sửa gói bằng {pm}; cài `openssl` và `curl` thủ công"
+        ));
+    }
+    let mut ran: Vec<String> = Vec::new();
+    // Bước đầu của pkg/apt-get/dnf/apk là cập nhật chỉ mục gói; lỗi mạng tạm
+    // thời không nên chặn bước cài, vì có thể vẫn dùng chỉ mục đã có.
+    let index_step_optional = matches!(pm, "pkg" | "apt-get" | "dnf" | "apk");
+    for (position, (program, args)) in commands.into_iter().enumerate() {
+        let label = format!("{program} {}", args.join(" "));
+        eprintln!("[repair] chạy: {label}");
+        let status = Command::new(&program)
+            .args(&args)
+            .status()
+            .map_err(|err| format!("không chạy được `{program}`: {err}"))?;
+        ran.push(label.clone());
+        if !status.success() {
+            if position == 0 && index_step_optional {
+                eprintln!("[repair] bỏ qua lỗi cập nhật chỉ mục gói, thử bước tiếp theo");
+                continue;
+            }
+            return Err(format!(
+                "`{label}` thất bại (exit {:?}); đã chạy: {}",
+                status.code(),
+                ran.join(" && ")
+            ));
+        }
+    }
+    Ok(ran.join(" && "))
 }
 
 // -- chọn transport -----------------------------------------------------
@@ -1293,5 +1414,28 @@ mod tests {
             .execute(&Request::new("GET", "https://example.invalid/"))
             .unwrap_err();
         assert!(error.contains("không có transport nào hỗ trợ"), "{error}");
+    }
+
+    #[test]
+    fn repair_commands_install_openssl_before_curl() {
+        let commands = repair_commands("pkg");
+        assert!(commands.len() >= 2, "pkg cần update rồi install");
+        assert_eq!(commands[0].0, "pkg");
+        let install = commands.last().unwrap();
+        assert_eq!(install.0, "pkg");
+        let args = install.1.join(" ");
+        let openssl = args.find("openssl").expect("phải cài openssl");
+        let curl = args.find("curl").expect("phải cài curl");
+        assert!(openssl < curl, "openssl phải trước curl: {args}");
+        assert!(commands.iter().any(|(program, _)| program == "pkg"));
+        assert!(repair_commands("winget").is_empty());
+    }
+
+    #[test]
+    fn repair_hint_mentions_repair_openssl_and_libssl() {
+        let hint = repair_hint(true);
+        assert!(hint.contains("harness repair"), "{hint}");
+        assert!(hint.contains("openssl"), "{hint}");
+        assert!(hint.contains("libssl") || hint.contains("package manager"), "{hint}");
     }
 }

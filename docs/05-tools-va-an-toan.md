@@ -278,11 +278,16 @@ Quy ước:
 ### 2.1 Transport mạng
 
 `search`, `fetch` và provider HTTPS dùng chung một chuỗi transport:
-`curl → openssl s_client → TCP (chỉ http://)`. Nếu `curl` tồn tại nhưng hỏng
-(ví dụ Termux báo `CANNOT LINK EXECUTABLE "curl"`), harness chỉ chuyển sang
-transport kế tiếp khi lỗi thuộc về transport, không retry khi đã có HTTP response.
+`curl → curl sạch LD_LIBRARY_PATH → openssl s_client → TCP (chỉ http://)`.
+Nếu `curl` tồn tại nhưng hỏng (ví dụ Termux báo
+`CANNOT LINK EXECUTABLE "curl"`), harness chỉ chuyển sang transport kế tiếp khi
+lỗi thuộc về transport, không retry khi đã có HTTP response.
 Ép bằng `HARNESS_HTTP=tcp|curl|openssl`; đổi binary bằng `HARNESS_CURL` /
 `HARNESS_OPENSSL`, chỉ định CA bằng `HARNESS_CAFILE`.
+
+Khi không transport nào chạy được, `harness repair` tự cài/nâng `openssl` và
+`curl` bằng package manager của máy (trên Termux, `pkg` dùng libgnutls nên vẫn
+tải được dù libcurl hỏng), rồi thử lại và tự update harness nếu được.
 
 ---
 

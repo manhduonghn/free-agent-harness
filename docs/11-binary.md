@@ -28,7 +28,7 @@ Tùy chọn:
 # cài pre-release mới nhất của main
 ... | bash -s -- --version pre-release
 # cài bản stable cụ thể
-... | bash -s -- --version v0.1.4
+... | bash -s -- --version v0.1.5
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 ```
@@ -176,19 +176,29 @@ Kiểm tra và tự sửa:
 
 ```bash
 harness doctor --network   # chẩn đoán transport + gợi ý theo package manager
-harness repair             # nếu curl hỏng nhưng còn transport tốt: tự update
-harness repair --no-update # chỉ chẩn đoán
+harness repair             # tự cài openssl/curl nếu không transport nào chạy,
+                           # rồi tự update harness nếu còn transport tốt
+harness repair --no-update # chỉ chẩn đoán, không sửa gì
 ```
 
-Nếu vẫn lỗi, cài/nâng cấp theo package manager thực có trên máy:
+`harness repair` chạy package manager thật của máy (`pkg`, `apt-get`, `dnf`,
+`pacman`, `apk`, `brew`). Trên Termux, `pkg`/`apt` dùng libgnutls nên **vẫn tải
+được gói dù libcurl hỏng** — đây là đường thoát khi cả `curl` lẫn `openssl` đều
+không chạy. Có thể đổi lệnh sửa bằng `HARNESS_REPAIR_CMD`.
+
+Nếu muốn sửa tay, nâng `openssl` (libssl) trước rồi cài lại `curl`:
 
 ```bash
-# Android/Termux
-pkg upgrade
-pkg reinstall curl openssl
+# Android/Termux (không cần root)
+pkg update
+pkg install openssl curl
 
 # Ubuntu/Debian (kể cả proot trên Android)
-sudo apt-get install --reinstall curl openssl
+sudo apt-get update
+sudo apt-get install -y openssl curl
+
+# Nếu pkg/apt vẫn lỗi, tải gói openssl .deb bằng trình duyệt rồi:
+pkg install ./openssl_*_aarch64.deb   # hoặc: dpkg -i openssl_*.deb
 ```
 
 Nếu cần cài lại harness mà `curl` vẫn hỏng, dùng `wget` hoặc `harness update`:

@@ -140,3 +140,9 @@
 - Trên Android, install.sh cũng phải thử `env -u LD_LIBRARY_PATH -u LD_PRELOAD curl`
   trước khi chạy package manager: lỗi linker thường chỉ do biến môi trường, sửa
   package là không cần thiết và có thể làm hỏng thêm môi trường.
+- Trên Termux, apt/pkg dùng libgnutls nên vẫn hoạt động khi libcurl/libssl lệch;
+  không được giả định "curl hỏng thì không tải được gì".
+- Lỗi linker `SSL_set_quic_tls_early_data_enabled` cần nâng `openssl` (libssl)
+  trước rồi cài lại `curl`, không chỉ `pkg upgrade curl`.
+- `pkg upgrade curl openssl` không đúng cú pháp apt (apt upgrade không nhận tên
+  gói); dùng `pkg install -y openssl curl` hoặc `pkg upgrade` không tham số.

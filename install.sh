@@ -68,7 +68,7 @@ Dùng:
   --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
-  --version TAG     bản cụ thể, ví dụ v0.1.4
+  --version TAG     bản cụ thể, ví dụ v0.1.5
   -h, --help        trợ giúp
 
 Ví dụ trên Termux/Android:
@@ -233,22 +233,26 @@ tool_hint() { # tool
 repair_downloader() {
     case "$pm" in
         pkg)
-            pkg upgrade -y curl openssl || pkg install -y curl openssl
+            # libcurl có thể cần libssl mới hơn: cài openssl trước, rồi curl.
+            pkg update -y >/dev/null 2>&1 || true
+            pkg install -y openssl curl || pkg upgrade -y
             ;;
         apt-get)
             [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
-                && apt-get install -y --reinstall curl openssl
+                && apt-get update \
+                && apt-get install -y openssl curl
             ;;
         dnf)
             [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
-                && dnf install -y curl openssl
+                && dnf install -y openssl curl
             ;;
         pacman)
             [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
-                && pacman -S --noconfirm curl openssl
+                && pacman -Sy --noconfirm curl openssl
             ;;
         apk)
             [ "$(id -u 2>/dev/null || echo 1)" = 0 ] \
+                && apk update \
                 && apk add --no-cache curl openssl
             ;;
         brew)

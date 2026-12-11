@@ -172,3 +172,15 @@
 - `install.sh` nhận diện libc (bionic/glibc/musl) thay vì chỉ `uname -o`; thêm
   asset `linux-aarch64` (glibc) cho Ubuntu/proot arm64; chặn Alpine/musl x86_64
   bằng thông báo rõ. Sửa downloader theo `pkg`/`apt-get`/`dnf`/`pacman`/`apk`/`brew`.
+
+## 2026-12-11 — `harness repair` tự sửa gói khi không transport nào chạy
+
+- Lỗi `SSL_set_quic_tls_early_data_enabled` là libcurl cần libssl mới hơn
+  (lệch phiên bản sau upgrade nửa chừng), không phải lỗi provider; bỏ
+  `LD_LIBRARY_PATH` không cứu được vì bản thân libcurl hỏng.
+- Termux `apt`/`pkg` phụ thuộc `libgnutls` (không phải libcurl), nên vẫn tải
+  được gói dù curl hỏng. Vì vậy `harness repair` khi không transport nào chạy
+  sẽ gọi package manager thật để `update` + `install openssl curl` rồi thử lại.
+- Thứ tự cài: `openssl` trước `curl`; `--no-update` = chỉ chẩn đoán (không cài
+  gói, không update harness), `--no-packages` = chỉ update harness.
+- `HARNESS_REPAIR_CMD` cho phép môi trường đặc biệt thay lệnh sửa gói.

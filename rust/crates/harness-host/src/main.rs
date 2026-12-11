@@ -764,20 +764,32 @@ fn transport_lines(reports: &[http::TransportReport]) -> Vec<String> {
 
 fn cmd_repair(args: &[String]) -> Result<u8, String> {
     let mut allow_update = true;
+    let mut allow_packages = true;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--no-update" => {
+                // Chỉ chẩn đoán: không cài gói, không cập nhật harness.
                 allow_update = false;
+                allow_packages = false;
+                index += 1;
+            }
+            "--no-packages" => {
+                allow_packages = false;
                 index += 1;
             }
             "-h" | "--help" => {
                 println!(
-                    "harness repair [--no-update]\n\
+                    "harness repair [--no-update] [--no-packages]\n\
                      \n\
-                     Kiểm tra transport HTTPS thật. Nếu curl hỏng nhưng còn transport\n\
-                     khác (openssl/curl sạch môi trường), tự chạy `harness update`.\n\
-                     Nếu không transport nào chạy được, in lệnh sửa theo package manager."
+                     Kiểm tra transport HTTPS thật. Nếu không transport nào chạy được,\n\
+                     tự chạy package manager để cài/nâng `openssl` và `curl` (kể cả\n\
+                     trường hợp libcurl cần libssl mới hơn), rồi kiểm tra lại.\n\
+                     Nếu curl hỏng nhưng còn transport tốt (openssl/curl sạch môi trường),\n\
+                     tự chạy `harness update`.\n\
+                     --no-update: chỉ chẩn đoán, không sửa gì.\n\
+                     --no-packages: không tự cài gói, chỉ cập nhật harness nếu được.\n\
+                     Đổi lệnh sửa gói bằng HARNESS_REPAIR_CMD nếu môi trường đặc biệt."
                 );
                 return Ok(0);
             }
@@ -787,10 +799,26 @@ fn cmd_repair(args: &[String]) -> Result<u8, String> {
     let probe_url = env::var("HARNESS_CHECK_URL")
         .unwrap_or_else(|_| "https://api.github.com/".to_string());
     println!("Kiểm tra transport tới {probe_url} ...");
-    let reports = http::transport_report(true, &probe_url);
+    let mut reports = http::transport_report(true, &probe_url);
     for line in transport_lines(&reports) {
         println!("{line}");
     }
+
+    if !reports.iter().any(|report| report.available) && allow_packages {
+        println!("Không transport nào gọi được HTTPS; thử sửa gói (openssl/curl) ...");
+        match http::repair_packages() {
+            Ok(done) => println!("Đã chạy: {done}"),
+            Err(err) => eprintln!("Không tự sửa được gói: {err}"),
+        }
+        // Package manager (nhất là pkg của Termux) dùng TLS riêng, nên vẫn tải
+        // được gói dù libcurl hỏng; kiểm tra lại sau khi cài.
+        reports = http::transport_report(true, &probe_url);
+        println!("Sau khi sửa gói:");
+        for line in transport_lines(&reports) {
+            println!("{line}");
+        }
+    }
+
     let working: Vec<&str> = reports
         .iter()
         .filter(|report| report.available)
@@ -1221,7 +1249,7 @@ fn print_help() {
            harness health [--json] [--reset]\n\
            harness memory [từ khoá] [cờ]     xem/tìm/ghi/xoá trí nhớ L1–L3\n\
            harness doctor [-C DIR]          kiểm tra workspace + toolchain (+ --network)\n\
-           harness repair [--no-update]     tự kiểm tra TLS và cập nhật nếu curl hỏng\n\
+           harness repair [--no-update]     chẩn đoán + tự sửa curl/openssl, tự update\n\
            harness update [--version vX]    cập nhật binary từ GitHub Releases\n\
            harness core [--json]             tự kiểm tra compute core (Rust)\n\
          \n\
