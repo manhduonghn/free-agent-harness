@@ -98,7 +98,7 @@ Nhưng phải trả giá bằng:
 Một phiên bản dùng được (MVP) khi:
 
 - [ ] Chạy được với ít nhất 2 provider free (Kilo + OpenRouter).
-- [ ] Có 9 tool: `read`, `write`, `edit`, `bash`, `glob`, `grep`, `ls`, `todo`,
+- [ ] Có 10 tool: `read`, `write`, `edit`, `bash`, `exec`, `glob`, `grep`, `ls`, `todo`,
   `question`.
 - [ ] Path jail + approval mode hoạt động.
 - [ ] Tool call sai schema được repair hoặc trả lỗi cho model, không crash.

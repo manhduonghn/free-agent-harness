@@ -125,6 +125,7 @@ function toolLabel(name, input) {
     write: ["\u270F\uFE0F", "Ghi file", shortPath || path],
     edit: ["\u{1F6E0}\uFE0F", "S\u1EEDa file", shortPath || path],
     bash: ["\u{1F4BB}", "Ch\u1EA1y shell", cmdShort],
+    exec: ["\u25B6\uFE0F", "Ch\u1EA1y file", shortPath || path],
     glob: ["\u{1F50E}", "T\xECm file", String(inp.pattern || "")],
     grep: ["\u{1F50D}", "T\xECm n\u1ED9i dung", String(inp.pattern || "")],
     search: ["\u{1F50E}", "T\xECm web", String(inp.query || "")],

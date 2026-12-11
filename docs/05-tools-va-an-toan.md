@@ -15,6 +15,7 @@
 | `glob` | read | Tìm file theo pattern |
 | `grep` | read | Tìm nội dung |
 | `bash` | exec | Chạy lệnh trong workspace |
+| `exec` | exec | Chạy file trong workspace hoặc `[sandbox].exec_paths`; tự xử lý ổ noexec |
 | `ls` | read | Liệt kê thư mục (có thể gộp vào `glob`) |
 | `todo` | none | Quản lý kế hoạch (state trong session) |
 | `task` | exec | Subagent (tuỳ chọn, tốn request) |
@@ -119,7 +120,57 @@ Hành vi:
 - Env được lọc: bỏ `*_KEY`, `*_TOKEN`, `*_SECRET`, `AWS_*`, `GITHUB_TOKEN`…
 - Không có TTY; nếu cần interactive → từ chối.
 
-### 1.5 `glob` / `grep`
+### 1.5 `exec`
+
+```jsonc
+{
+  "name": "exec",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path":        {"type": "string"},
+      "args":        {"type": "array", "items": {"type": "string"}},
+      "cwd":         {"type": "string"},
+      "timeoutMs":   {"type": "integer", "minimum": 1000, "maximum": 600000},
+      "interpreter": {"type": "string", "description": "ép interpreter, ví dụ sh/python3/node"},
+      "copy":        {"type": "boolean", "description": "buộc copy sang ổ exec trước khi chạy"}
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  }
+}
+```
+
+Hành vi:
+
+- `path` phải nằm trong workspace hoặc `[sandbox].exec_paths`; các tool
+  `read`/`write`/`edit` **không** được mở rộng theo.
+- Không nối chuỗi shell: `args` được truyền trực tiếp vào process, nên
+  `; rm -rf /`, `$(...)`, dấu cách đều là dữ liệu.
+- Trên Android `/storage/emulated/0` là mount `noexec` (kể cả `Download`):
+  `execve` trực tiếp trả `EACCES`/exit 126. Tool tự chọn cách chạy:
+  1. script có shebang → chạy qua interpreter trong shebang;
+  2. không có shebang nhưng có đuôi `.sh/.py/.js/...` → interpreter tương ứng;
+  3. binary/ELF → copy sang app data (`$TMPDIR`, `$PREFIX/tmp`,
+     `~/.cache/harness/exec`) rồi `chmod 755` và chạy;
+  4. `[sandbox].follow_symlinks = false` vẫn chặn symlink trong workspace;
+     với `exec_paths`, path được `realpath` và phải nằm trong chính thư mục đó.
+- `cwd` mặc định là thư mục chứa file; `cwd` cũng phải nằm trong workspace
+  hoặc `exec_paths`.
+- `copy = true` buộc copy (hữu ích khi SELinux/FUSE chặn exec dù mount ghi `exec`).
+- Timeout/output cap/process-group kill giống `bash`.
+
+Ví dụ config:
+
+```toml
+[sandbox]
+exec_paths = ["/storage/emulated/0/Download"]
+```
+
+> `exec` là quyền chạy code. Mặc định `suggest` sẽ hỏi; chỉ dùng `full-auto`
+> khi tin workspace và thư mục được thêm vào `exec_paths`.
+
+### 1.6 `glob` / `grep`
 
 ```jsonc
 {"name":"glob","parameters":{"type":"object","properties":{
@@ -141,7 +192,7 @@ Hành vi:
 - Bỏ qua `.git`, `node_modules`, `build`, file nhị phân.
 - Kết quả có `file:line:preview`.
 
-### 1.6 `todo`
+### 1.7 `todo`
 
 State trong session, không đụng filesystem:
 
@@ -169,13 +220,13 @@ State trong session, không đụng filesystem:
 }
 ```
 
-### 1.7 `task` (subagent)
+### 1.8 `task` (subagent)
 
 Chỉ bật khi cần. Mỗi subagent là một session con với **ngân sách riêng** và **cùng
 sandbox**. Cấm subagent tự sinh subagent (giới hạn độ sâu = 1) để tránh bùng nổ
 request.
 
-### 1.8 `search` (tìm web)
+### 1.9 `search` (tìm web)
 
 ```jsonc
 {
@@ -213,7 +264,7 @@ Hành vi:
 - Kết quả được gắn nhãn **dữ liệu không tin cậy**; không phải instruction.
 - Lỗi HTTP/parse trả lỗi rõ ràng để model đổi truy vấn hoặc báo người dùng.
 
-### 1.9 `fetch` (tải URL)
+### 1.10 `fetch` (tải URL)
 
 ```jsonc
 {
@@ -299,7 +350,7 @@ tải được dù libcurl hỏng), rồi thử lại và tự update harness n�
 | --- | --- | --- |
 | `read` | read, glob, grep, ls | allow trong workspace |
 | `write` | write, edit | ask (hoặc allow theo mode) |
-| `exec` | bash, task | ask |
+| `exec` | bash, exec, task | ask |
 | `network` | search, fetch, bash có mạng | ask (plan: deny) |
 
 ### 3.2 Approval mode
@@ -336,10 +387,14 @@ Bắt buộc:
 
 1. `realpath` **trước** khi kiểm tra (chống `..`, symlink).
 2. Từ chối symlink trỏ ra ngoài.
-3. Từ chối đường dẫn tuyệt đối trừ khi được cấu hình.
+3. Từ chối đường dẫn tuyệt đối trừ khi được cấu hình. `[sandbox].exec_paths`
+   chỉ mở quyền **chạy file** qua tool `exec`, không mở `read`/`write`/`edit`.
 4. Từ chối null byte, `\0`, chuỗi quá dài.
 5. Trên Android: workspace có thể là `/sdcard/...` hoặc app data; không cho ghi vào
-   `$PREFIX`, `/system`, `/data/data/<app>` ngoài workspace.
+   `$PREFIX`, `/system`, `/data/data/<app>` ngoài workspace. Nếu cần chạy file
+   trong `/storage/emulated/0/Download`, thêm vào `exec_paths`; tool sẽ tự
+   chạy qua interpreter hoặc copy binary sang app data vì `/sdcard` là `noexec`.
+   Trên Termux cần `termux-setup-storage` để đọc được `/storage/emulated/0`.
 6. Denylist mặc định: `.git/` (trừ đọc), `.env`, `*.pem`, `*.key`, `id_rsa`.
 
 > Lưu ý: `realpath` trên file chưa tồn tại (write) phải resolve **thư mục cha**.

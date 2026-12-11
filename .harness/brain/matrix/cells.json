@@ -132,6 +132,20 @@
         "Máy OpenCode Android không có package manager: script báo rõ và liệt kê lệnh cài thủ công thay vì cài bừa."
       ],
       "outcome": "Có script dùng được trên Termux/Linux/macOS; chưa chạy cài thật trên distro thật, mới kiểm chứng bằng dry-run và package manager giả."
+    },
+    {
+      "id": "cell-2026-12-11-006",
+      "created_at": "2026-12-11",
+      "problem": "Agent không chạy được file trong /storage/emulated/0/Download vì /sdcard là mount FUSE noexec; execve trực tiếp trả Permission denied (exit 126), trong khi path jail cũng chặn path ngoài workspace.",
+      "hypothesis": "Thêm tool exec + allowlist exec_paths, tự chọn interpreter cho script và copy binary sang ổ exec sẽ chạy được mà không mở quyền read/write ngoài workspace.",
+      "action": "Thêm tool exec (path/args/cwd/timeoutMs/interpreter/copy), parse [sandbox].exec_paths, phát hiện noexec từ /proc/self/mounts, copy binary sang TMPDIR/PREFIX/tmp/HOME rồi chmod 755, truyền args trực tiếp không qua shell, cập nhật schema/docs/web/memory.",
+      "evidence": [
+        "mount cho thấy /storage/emulated noexec; chạy trực tiếp file trong Download exit 126, nhưng sh file.sh và binary copy sang app data chạy được.",
+        "cargo test --workspace: 116 pass, 0 fail, 1 ignored.",
+        "Test #[ignore] exec_runs_script_and_binary_in_android_download chạy thật trên /storage/emulated/0/Download: script và binary shell copy từ Download đều chạy đúng, có assert mount noexec.",
+        "Test exec_rejects_outside_workspace_until_configured xác nhận path ngoài workspace bị chặn cho tới khi thêm exec_paths."
+      ],
+      "outcome": "Harness chạy được file trong Download trên Android; exec_paths chỉ mở quyền exec. Chưa hỗ trợ script không shebang/không đuôi trên ổ noexec (báo lỗi, cần interpreter=...)."
     }
   ]
 }

@@ -816,7 +816,7 @@ struct AutoTest {
 /// runtime; `task` cần quét lại vì subagent dùng ToolRuntime riêng.
 fn take_workspace_changes(name: &str, tools: &mut ToolRuntime) -> Vec<String> {
     match name {
-        "bash" => tools.take_fs_changes(),
+        "bash" | "exec" => tools.take_fs_changes(),
         "task" => tools.rescan_fs_changes(),
         _ => Vec::new(),
     }

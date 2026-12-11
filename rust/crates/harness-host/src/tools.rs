@@ -1,4 +1,4 @@
-//! Tool runtime của Rust host: read/write/edit/bash/glob/ls/grep/todo, search/fetch.
+//! Tool runtime của Rust host: read/write/edit/bash/exec/glob/ls/grep/todo, search/fetch.
 //!
 //! Không dùng crate ngoài nên glob và kiểm tra lệnh nguy hiểm được viết tay.
 //! Mọi đường dẫn đi qua path jail giống `harness/security.py`: resolve symlink
@@ -124,6 +124,8 @@ pub struct ToolRuntime {
     pub deny_paths: Vec<String>,
     /// `[sandbox].follow_symlinks`: cho phép symlink nằm trong workspace.
     pub follow_symlinks: bool,
+    /// `[sandbox].exec_paths`: thư mục ngoài workspace được phép chạy file.
+    pub exec_paths: Vec<PathBuf>,
     /// `[tools.bash].network`: cho phép lệnh mạng trong `bash`.
     pub bash_network: bool,
     /// Trần output một tool (byte) từ `[tools.bash] max_output_bytes`.
@@ -259,9 +261,12 @@ impl ToolRuntime {
             .unwrap_or_default();
         let follow_symlinks =
             crate::toml_lite::get_bool(&table, "sandbox.follow_symlinks", false);
+        // `[sandbox].exec_paths`: chỉ cho tool `exec` chạy file, không mở read/write
+        // ngoài workspace.
+        let exec_paths = configured_exec_paths(&table);
         let bash_network = crate::toml_lite::get_bool(&table, "tools.bash.network", false);
         let mut disabled_tools = BTreeSet::new();
-        for tool in ["read", "write", "edit", "glob", "grep", "ls", "bash", "task"] {
+        for tool in ["read", "write", "edit", "glob", "grep", "ls", "bash", "exec", "task"] {
             let enabled = crate::toml_lite::get_bool(
                 &table,
                 &format!("tools.{tool}.enabled"),
@@ -300,6 +305,7 @@ impl ToolRuntime {
             require_read_before_edit,
             deny_paths,
             follow_symlinks,
+            exec_paths,
             bash_network,
             max_output_bytes,
             max_timeout,
@@ -402,7 +408,7 @@ impl ToolRuntime {
                     match name {
                         "search" => self.search_enabled && network_allowed,
                         "fetch" => self.fetch_enabled && network_allowed,
-                        "write" | "edit" | "bash" => network_allowed,
+                        "write" | "edit" | "bash" | "exec" => network_allowed,
                         _ => true,
                     }
                 })
@@ -435,7 +441,7 @@ impl ToolRuntime {
         // Chỉ thay đổi *trong lúc tool chạy* mới thuộc về tool. Chụp lại ngay
         // trước khi chạy để thay đổi do harness/phiên khác không bị quy oan cho
         // `bash` (đặc biệt là event log của chính phiên).
-        let fs_before = if matches!(name, "write" | "edit" | "bash") {
+        let fs_before = if matches!(name, "write" | "edit" | "bash" | "exec") {
             Some(self.snapshot_fs())
         } else {
             None
@@ -445,6 +451,7 @@ impl ToolRuntime {
             "write" => self.tool_write(args),
             "edit" => self.tool_edit(args),
             "bash" => self.tool_bash(args),
+            "exec" => self.tool_exec(args),
             "glob" => self.tool_glob(args),
             "ls" => self.tool_ls(args),
             "grep" => self.tool_grep(args),
@@ -459,7 +466,7 @@ impl ToolRuntime {
         if let Some(before) = fs_before {
             let after = self.snapshot_fs();
             let changed = diff_snapshots(&before, &after);
-            if name == "bash" {
+            if name == "bash" || name == "exec" {
                 self.pending_fs_changes.extend(changed);
             }
             self.fs_snapshot = after;
@@ -467,7 +474,7 @@ impl ToolRuntime {
         let duration_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(output) => {
-                let exit_code = if name == "bash" {
+                let exit_code = if name == "bash" || name == "exec" {
                     parse_exit_code(&output)
                 } else {
                     None
@@ -561,6 +568,17 @@ impl ToolRuntime {
             "bash" => {
                 let command = args.get("command").and_then(Json::as_str).unwrap_or("");
                 ("exec", command.to_string())
+            }
+            "exec" => {
+                let path = args.get("path").and_then(Json::as_str).unwrap_or("");
+                let mut detail = format!("exec {path}");
+                if let Some(items) = args.get("args").and_then(Json::as_arr) {
+                    for item in items.iter().filter_map(Json::as_str) {
+                        detail.push(' ');
+                        detail.push_str(item);
+                    }
+                }
+                ("exec", detail)
             }
             "search" => {
                 let query = args.get("query").and_then(Json::as_str).unwrap_or("");
@@ -671,6 +689,91 @@ impl ToolRuntime {
             }
         }
         Ok(resolved)
+    }
+
+    /// `exec` được chạy file trong workspace hoặc trong `[sandbox].exec_paths`.
+    /// Không mở rộng quyền đọc/ghi của các tool khác.
+    fn resolve_exec(&self, raw: &str) -> Result<PathBuf, String> {
+        let resolved = self.resolve_exec_target(raw, false)?;
+        self.deny_exec_target(&resolved)?;
+        Ok(resolved)
+    }
+
+    fn resolve_exec_dir(&self, raw: &str) -> Result<PathBuf, String> {
+        self.resolve_exec_target(raw, true)
+    }
+
+    fn resolve_exec_target(&self, raw: &str, want_dir: bool) -> Result<PathBuf, String> {
+        if raw.trim().is_empty() {
+            return Err("path rỗng".to_string());
+        }
+        if raw.contains('\0') {
+            return Err("path chứa NUL".to_string());
+        }
+        let joined = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            self.root.join(raw)
+        };
+        if joined.starts_with(&self.root) {
+            self.reject_symlinks(&joined)?;
+        }
+        let resolved = fs::canonicalize(&joined).map_err(|err| {
+            format!("không mở được {}: {err}", joined.display())
+        })?;
+        let in_workspace = resolved == self.root || resolved.starts_with(&self.root);
+        let in_exec = self
+            .exec_paths
+            .iter()
+            .any(|base| resolved == *base || resolved.starts_with(base));
+        if !in_workspace && !in_exec {
+            return Err(format!(
+                "path ngoài workspace và [sandbox].exec_paths: {} (thêm thư mục vào config nếu muốn chạy)",
+                resolved.display()
+            ));
+        }
+        if want_dir {
+            if !resolved.is_dir() {
+                return Err(format!("không phải thư mục: {}", resolved.display()));
+            }
+        } else if !resolved.is_file() {
+            return Err(format!("không phải file: {}", resolved.display()));
+        }
+        Ok(resolved)
+    }
+
+    /// Chặn file nhạy cảm/deny_paths kể cả khi chạy qua `exec_paths`.
+    fn deny_exec_target(&self, resolved: &Path) -> Result<(), String> {
+        // Trong workspace thì so theo path tương đối; ngoài workspace (exec_paths)
+        // so trên chính path tuyệt đối để vẫn chặn `.git`, `.env`, deny_paths.
+        let relative = resolved.strip_prefix(&self.root).unwrap_or(resolved);
+        for component in relative.components() {
+            if let Component::Normal(name) = component {
+                if WALK_SKIP.contains(&name.to_string_lossy().as_ref()) {
+                    return Err(format!("path bị chặn: {}", relative.display()));
+                }
+            }
+        }
+        let denied_name = matches!(
+            resolved.file_name().and_then(|name| name.to_str()),
+            Some(".env") | Some("id_rsa") | Some("id_ed25519")
+        );
+        let denied_suffix = matches!(
+            resolved.extension().and_then(|ext| ext.to_str()),
+            Some("pem") | Some("key") | Some("p12") | Some("pfx")
+        );
+        if denied_name || denied_suffix {
+            return Err(format!("file nhạy cảm bị chặn: {}", resolved.display()));
+        }
+        let relative_text = relative.to_string_lossy().replace('\\', "/");
+        for pattern in &self.deny_paths {
+            if deny_path_matches(pattern, &relative_text) {
+                return Err(format!(
+                    "path khớp mẫu bị chặn trong [sandbox].deny_paths: {pattern} ({relative_text})"
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn relative(&self, path: &Path) -> String {
@@ -943,26 +1046,77 @@ impl ToolRuntime {
             .clamp(1_000, self.max_timeout.as_millis() as u64);
         let (stdout, stderr, code, timed_out) =
             run_shell(command, &cwd, Duration::from_millis(timeout_ms))?;
-        let mut out = String::new();
-        if !stdout.is_empty() {
-            out.push_str(&stdout);
+        Ok(format_command_output(
+            &stdout,
+            &stderr,
+            code,
+            timed_out,
+            timeout_ms,
+            self.max_output_bytes,
+        ))
+    }
+
+    /// Chạy một file thực thi (script/binary), kể cả trên ổ noexec như
+    /// `/storage/emulated/0` (Android): script chạy qua interpreter, binary
+    /// được copy sang thư mục tạm có quyền exec rồi chạy.
+    fn tool_exec(&self, args: &Json) -> Result<String, String> {
+        if !self.allow_shell {
+            return Err("exec bị tắt (--no-tools hoặc HARNESS_SHELL=0)".to_string());
         }
-        if !stderr.is_empty() {
-            if !out.is_empty() && !out.ends_with('\n') {
-                out.push('\n');
+        let path = self.resolve_exec(required_str(args, "path")?)?;
+        let mut extra: Vec<String> = Vec::new();
+        if let Some(items) = args.get("args") {
+            let items = items
+                .as_arr()
+                .ok_or_else(|| "args phải là array".to_string())?;
+            for item in items {
+                let value = item
+                    .as_str()
+                    .ok_or_else(|| "args[] phải là string".to_string())?;
+                extra.push(value.to_string());
             }
-            out.push_str("[stderr]\n");
-            out.push_str(&stderr);
         }
-        if timed_out {
-            out.push_str(&format!("\n[timeout sau {timeout_ms}ms, đã kill]\n"));
-        }
-        out.push_str(&format!(
-            "\n[exit {}]",
-            code.map(|value| value.to_string())
-                .unwrap_or_else(|| "?".to_string())
-        ));
-        Ok(cap_bytes(&out, self.max_output_bytes))
+        let cwd = match args.get("cwd").and_then(Json::as_str) {
+            Some(raw) if !raw.trim().is_empty() => self.resolve_exec_dir(raw)?,
+            _ => path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone()),
+        };
+        let timeout_ms = optional_u64(args, "timeoutMs")
+            .unwrap_or(self.timeout.as_millis() as u64)
+            .clamp(1_000, self.max_timeout.as_millis() as u64);
+        let timeout = Duration::from_millis(timeout_ms);
+        let interpreter = args
+            .get("interpreter")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let force_copy = optional_bool(args, "copy").unwrap_or(false);
+
+        let plan = exec_plan(&path, interpreter, force_copy)?;
+        let (stdout, stderr, code, timed_out) = match plan {
+            ExecPlan::Direct => run_program(&path, &extra, &cwd, timeout)?,
+            ExecPlan::Interpreter { program, mut prefix } => {
+                prefix.push(path.to_string_lossy().into_owned());
+                prefix.extend(extra);
+                run_program(&program, &prefix, &cwd, timeout)?
+            }
+            ExecPlan::Copy => {
+                let (tmp, dir) = copy_to_exec_tmp(&path)?;
+                let result = run_program(&tmp, &extra, &cwd, timeout);
+                let _ = fs::remove_dir_all(&dir);
+                result?
+            }
+        };
+        Ok(format_command_output(
+            &stdout,
+            &stderr,
+            code,
+            timed_out,
+            timeout_ms,
+            self.max_output_bytes,
+        ))
     }
 
     fn tool_glob(&self, args: &Json) -> Result<String, String> {
@@ -2267,24 +2421,73 @@ fn parse_exit_code(output: &str) -> Option<i32> {
     })
 }
 
+/// `[sandbox].exec_paths` đã canonicalize. Bỏ qua path không tồn tại để config
+/// dùng chung được cho nhiều nền tảng (ví dụ `/storage/emulated/0` chỉ có trên
+/// Android); `doctor` đọc raw config để cảnh báo path gõ sai.
+pub(crate) fn configured_exec_paths(table: &crate::toml_lite::Table) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = crate::toml_lite::get_arr(table, "sandbox.exec_paths")
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| match item {
+                    crate::toml_lite::Value::Str(value) => Some(value.trim().to_string()),
+                    _ => None,
+                })
+                .filter(|value| !value.is_empty())
+                .filter_map(|value| fs::canonicalize(&value).ok())
+                .filter(|path| path.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 fn run_shell(
     command: &str,
     cwd: &Path,
     timeout: Duration,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut shell = shell_command(command);
+    run_command(&mut shell, cwd, timeout, "shell")
+}
+
+fn run_program(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(String, String, Option<i32>, bool), String> {
+    let mut command = Command::new(program);
+    command.args(args);
+    sanitize_env(&mut command);
+    run_command(
+        &mut command,
+        cwd,
+        timeout,
+        &format!("file {}", program.display()),
+    )
+}
+
+fn run_command(
+    command: &mut Command,
+    cwd: &Path,
+    timeout: Duration,
+    what: &str,
+) -> Result<(String, String, Option<i32>, bool), String> {
     #[cfg(unix)]
     {
         // Tạo process group riêng để timeout có thể kill cả cây tiến trình.
-        shell.process_group(0);
+        command.process_group(0);
     }
-    let mut child = shell
+    let mut child = command
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| format!("không chạy được shell: {err}"))?;
+        .map_err(|err| format!("không chạy được {what}: {err}"))?;
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -2332,6 +2535,331 @@ fn run_shell(
     ))
 }
 
+fn format_command_output(
+    stdout: &str,
+    stderr: &str,
+    code: Option<i32>,
+    timed_out: bool,
+    timeout_ms: u64,
+    limit: usize,
+) -> String {
+    let mut out = String::new();
+    if !stdout.is_empty() {
+        out.push_str(stdout);
+    }
+    if !stderr.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("[stderr]\n");
+        out.push_str(stderr);
+    }
+    if timed_out {
+        out.push_str(&format!("\n[timeout sau {timeout_ms}ms, đã kill]\n"));
+    }
+    out.push_str(&format!(
+        "\n[exit {}]",
+        code.map(|value| value.to_string())
+            .unwrap_or_else(|| "?".to_string())
+    ));
+    cap_bytes(&out, limit)
+}
+
+/// Cách chạy một file: trực tiếp, qua interpreter, hoặc copy sang ổ exec.
+enum ExecPlan {
+    Direct,
+    Interpreter { program: PathBuf, prefix: Vec<String> },
+    Copy,
+}
+
+fn exec_plan(
+    path: &Path,
+    interpreter: Option<&str>,
+    force_copy: bool,
+) -> Result<ExecPlan, String> {
+    if let Some(name) = interpreter {
+        return Ok(ExecPlan::Interpreter {
+            program: resolve_program(name)?,
+            prefix: Vec::new(),
+        });
+    }
+    if force_copy {
+        return Ok(ExecPlan::Copy);
+    }
+    if let Some((program, prefix)) = read_shebang(path) {
+        let resolved = resolve_program(&program).map_err(|_| {
+            format!(
+                "không tìm thấy interpreter `{program}` trong shebang của {}; cài interpreter hoặc truyền `interpreter`",
+                path.display()
+            )
+        })?;
+        return Ok(ExecPlan::Interpreter {
+            program: resolved,
+            prefix,
+        });
+    }
+    if let Some(candidates) = interpreter_candidates(path) {
+        for candidate in candidates {
+            if let Ok(program) = resolve_program(candidate) {
+                return Ok(ExecPlan::Interpreter {
+                    program,
+                    prefix: Vec::new(),
+                });
+            }
+        }
+        return Err(format!(
+            "không tìm thấy interpreter cho {} (thử: {}); cài thêm hoặc truyền `interpreter`",
+            path.display(),
+            candidates.join(", ")
+        ));
+    }
+    if force_copy || noexec_mount(path) || !is_executable(path) {
+        return Ok(ExecPlan::Copy);
+    }
+    Ok(ExecPlan::Direct)
+}
+
+fn read_shebang(path: &Path) -> Option<(String, Vec<String>)> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buffer = [0u8; 256];
+    let read = file.read(&mut buffer).ok()?;
+    let bytes = &buffer[..read];
+    if !bytes.starts_with(b"#!") {
+        return None;
+    }
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(bytes.len());
+    let line = String::from_utf8_lossy(&bytes[2..end]);
+    let mut parts = line.split_whitespace();
+    let program = parts.next()?.to_string();
+    if program.is_empty() {
+        return None;
+    }
+    Some((program, parts.map(str::to_string).collect()))
+}
+
+fn interpreter_candidates(path: &Path) -> Option<&'static [&'static str]> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "sh" | "bash" => &["sh", "bash"],
+        "zsh" => &["zsh", "sh"],
+        "py" => &["python3", "python"],
+        "js" | "mjs" | "cjs" => &["node", "nodejs"],
+        "pl" => &["perl"],
+        "rb" => &["ruby"],
+        "php" => &["php"],
+        "lua" => &["lua"],
+        _ => return None,
+    })
+}
+
+fn resolve_program(name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("interpreter rỗng".to_string());
+    }
+    let candidate = Path::new(name);
+    if candidate.is_absolute() || name.contains('/') || name.contains('\\') {
+        if candidate.is_file() {
+            return Ok(candidate.to_path_buf());
+        }
+        // Shebang kiểu `#!/usr/bin/env` có thể không tồn tại trên Termux;
+        // thử tìm interpreter cùng tên trong PATH.
+        if let Some(base) = candidate.file_name().and_then(|value| value.to_str()) {
+            if let Some(found) = find_program(base) {
+                return Ok(found);
+            }
+        }
+        return Err(format!("không tìm thấy interpreter: {name}"));
+    }
+    find_program(name).ok_or_else(|| format!("không tìm thấy interpreter trong PATH: {name}"))
+}
+
+/// Ưu tiên `$PREFIX/bin` (Termux/Android) trước PATH: một số môi trường đặt
+/// shim `sh`/`bash` trong PATH, còn binary thật nằm ở prefix.
+fn find_program(name: &str) -> Option<PathBuf> {
+    if let Some(prefix) = std::env::var_os("PREFIX") {
+        let candidate = PathBuf::from(prefix).join("bin").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if let Some(found) = find_in_path(name) {
+        return Some(found);
+    }
+    let candidate = Path::new("/bin").join(name);
+    candidate.is_file().then_some(candidate)
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .map(|meta| meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "exe" | "bat" | "cmd"))
+        .unwrap_or(false)
+}
+
+pub(crate) fn noexec_mount(path: &Path) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(mounts) = fs::read_to_string("/proc/self/mounts") else {
+            return false;
+        };
+        return noexec_in_mounts(&mounts, path);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn noexec_in_mounts(mounts: &str, path: &Path) -> bool {
+    let target = path.to_string_lossy();
+    let mut best: Option<(usize, bool)> = None;
+    for line in mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let _device = fields.next();
+        let Some(mount) = fields.next() else {
+            continue;
+        };
+        let _fstype = fields.next();
+        let options = fields.next().unwrap_or("");
+        let mount = decode_mount_escapes(mount);
+        let matched = target == mount
+            || (mount == "/" && target.starts_with('/'))
+            || target.starts_with(&format!("{mount}/"));
+        if !matched {
+            continue;
+        }
+        let is_noexec = options.split(',').any(|option| option == "noexec");
+        if best
+            .map(|(length, _)| mount.len() > length)
+            .unwrap_or(true)
+        {
+            best = Some((mount.len(), is_noexec));
+        }
+    }
+    best.map(|(_, is_noexec)| is_noexec).unwrap_or(false)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn decode_mount_escapes(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let mut digits = String::new();
+        while digits.len() < 3 {
+            match chars.peek().copied() {
+                Some(next) if next.is_ascii_digit() => {
+                    digits.push(next);
+                    chars.next();
+                }
+                _ => break,
+            }
+        }
+        if digits.len() == 3 {
+            if let Ok(byte) = u8::from_str_radix(&digits, 8) {
+                out.push(byte as char);
+                continue;
+            }
+        }
+        out.push('\\');
+        out.push_str(&digits);
+    }
+    out
+}
+
+static EXEC_COPY_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn copy_to_exec_tmp(path: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let dir = exec_tmp_dir().join(format!(
+        "harness-exec-{}-{}",
+        std::process::id(),
+        EXEC_COPY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir)
+        .map_err(|err| format!("không tạo được thư mục tạm {}: {err}", dir.display()))?;
+    let name = path
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("program"));
+    let target = dir.join(name);
+    fs::copy(path, &target).map_err(|err| {
+        format!(
+            "không copy được {} sang {}: {err}",
+            path.display(),
+            target.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&target)
+            .map_err(|err| format!("không đọc được quyền {}: {err}", target.display()))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&target, permissions)
+            .map_err(|err| format!("không chmod được {}: {err}", target.display()))?;
+    }
+    Ok((target, dir))
+}
+
+fn exec_tmp_dir() -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = std::env::var_os("TMPDIR") {
+        if !dir.is_empty() {
+            candidates.push(PathBuf::from(dir));
+        }
+    }
+    if let Some(prefix) = std::env::var_os("PREFIX") {
+        candidates.push(PathBuf::from(prefix).join("tmp"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".cache")
+                .join("harness")
+                .join("exec"),
+        );
+    }
+    candidates.push(std::env::temp_dir().join("harness-exec"));
+    for candidate in &candidates {
+        if !noexec_mount(candidate) {
+            return candidate.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 fn spawn_reader<R: Read + Send + 'static>(
     tx: mpsc::Sender<(&'static str, Vec<u8>)>,
     label: &'static str,
@@ -2360,6 +2888,7 @@ const TOOL_SCHEMAS_JSON: &str = r#"[
   {"type":"function","function":{"name":"write","description":"Ghi toàn bộ nội dung vào file, tạo thư mục nếu cần.","parameters":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"edit","description":"Thay thế chính xác oldString bằng newString trong file đã đọc.","parameters":{"type":"object","properties":{"path":{"type":"string"},"oldString":{"type":"string"},"newString":{"type":"string"},"replaceAll":{"type":"boolean"}},"required":["path","oldString","newString"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"bash","description":"Chạy lệnh shell trong workspace. Trả stdout, stderr, exit code.","parameters":{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1000,"maximum":600000}},"required":["command"],"additionalProperties":false}}},
+  {"type":"function","function":{"name":"exec","description":"Chạy một file thực thi (script hoặc binary) trong workspace hay [sandbox].exec_paths. Tự chạy script qua interpreter và copy binary sang ổ exec khi gặp ổ noexec (Android /storage/emulated/0). Trả stdout, stderr, exit code.","parameters":{"type":"object","properties":{"path":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1000,"maximum":600000},"interpreter":{"type":"string"},"copy":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"glob","description":"Tìm file theo pattern (hỗ trợ **). Trả đường dẫn tương đối.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"}},"required":["pattern"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"ls","description":"Liệt kê file/thư mục trong một thư mục của workspace.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"additionalProperties":false}}},
   {"type":"function","function":{"name":"grep","description":"Tìm nội dung trong file (literal, không regex). Trả file:line:preview.","parameters":{"type":"object","properties":{"pattern":{"type":"string"},"path":{"type":"string"},"include":{"type":"string"},"literal":{"type":"boolean"},"caseSensitive":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["pattern"],"additionalProperties":false}}},
@@ -2869,5 +3398,220 @@ mod tests {
             changes.iter().any(|path| path == "sinh-ra.txt"),
             "{changes:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_runs_script_without_exec_bit() {
+        let mut tools = runtime("exec-script");
+        fs::write(
+            tools.root.join("hello.sh"),
+            "#!/bin/sh\necho exec-ok\n",
+        )
+        .unwrap();
+        // Không chmod: phải tự chạy qua interpreter thay vì execve trực tiếp.
+        let result = tools.execute("exec", &args(&[("path", s("hello.sh"))]));
+        assert!(result.ok, "{}", result.output);
+        assert!(result.output.contains("exec-ok"), "{}", result.output);
+        assert_eq!(result.exit_code, Some(0), "{}", result.output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_infers_interpreter_from_extension() {
+        let mut tools = runtime("exec-extension");
+        fs::write(tools.root.join("plain.sh"), "echo ext-ok\n").unwrap();
+        let result = tools.execute("exec", &args(&[("path", s("plain.sh"))]));
+        assert!(result.ok, "{}", result.output);
+        assert!(result.output.contains("ext-ok"), "{}", result.output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_passes_arguments_without_shell_injection() {
+        let mut tools = runtime("exec-args");
+        fs::write(
+            tools.root.join("show.sh"),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\"\n",
+        )
+        .unwrap();
+        let result = tools.execute(
+            "exec",
+            &args(&[
+                ("path", s("show.sh")),
+                (
+                    "args",
+                    Json::Arr(vec![
+                        s("a b"),
+                        s("; rm -rf /"),
+                        s("$(echo khong-chay)"),
+                    ]),
+                ),
+            ]),
+        );
+        assert!(result.ok, "{}", result.output);
+        assert!(result.output.contains("a b"), "{}", result.output);
+        assert!(result.output.contains("; rm -rf /"), "{}", result.output);
+        assert!(
+            result.output.contains("$(echo khong-chay)"),
+            "{}",
+            result.output
+        );
+    }
+
+    #[test]
+    fn exec_rejects_outside_workspace_until_configured() {
+        let mut tools = runtime("exec-jail");
+        let outside = std::env::temp_dir().join(format!(
+            "harness-exec-outside-{}-jail",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        let script = outside.join("run.sh");
+        fs::write(&script, "#!/bin/sh\necho outside-ok\n").unwrap();
+
+        let denied = tools.execute(
+            "exec",
+            &args(&[("path", s(&script.to_string_lossy()))]),
+        );
+        assert!(!denied.ok, "{}", denied.output);
+        assert!(denied.output.contains("exec_paths"), "{}", denied.output);
+
+        tools.exec_paths = vec![fs::canonicalize(&outside).unwrap()];
+        let allowed = tools.execute(
+            "exec",
+            &args(&[("path", s(&script.to_string_lossy()))]),
+        );
+        assert!(allowed.ok, "{}", allowed.output);
+        assert!(allowed.output.contains("outside-ok"), "{}", allowed.output);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn exec_paths_still_block_sensitive_files() {
+        let mut tools = runtime("exec-sensitive");
+        let outside = std::env::temp_dir().join(format!(
+            "harness-exec-sensitive-{}-jail",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+        tools.exec_paths = vec![fs::canonicalize(&outside).unwrap()];
+        let secret = outside.join(".env");
+        fs::write(&secret, "TOKEN=abc\n").unwrap();
+        let denied = tools.execute(
+            "exec",
+            &args(&[("path", s(&secret.to_string_lossy()))]),
+        );
+        let _ = fs::remove_dir_all(&outside);
+        assert!(!denied.ok, "{}", denied.output);
+        assert!(denied.output.contains("nhạy cảm"), "{}", denied.output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_plan_copies_non_executable_binary() {        let root = std::env::temp_dir().join(format!(
+            "harness-exec-plan-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let file = root.join("blob");
+        fs::write(&file, b"\x7fELF-not-really").unwrap();
+        match exec_plan(&file, None, false).unwrap() {
+            ExecPlan::Copy => {}
+            _ => panic!("file không có exec bit phải được copy sang ổ exec"),
+        }
+        match exec_plan(&file, None, true).unwrap() {
+            ExecPlan::Copy => {}
+            _ => panic!("copy=true phải buộc copy"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn noexec_mount_detection_uses_longest_mount() {
+        let mounts = "\
+/dev/root / ext4 rw,relatime 0 0
+/dev/fuse /storage/emulated fuse rw,nosuid,nodev,noexec,noatime 0 0
+/dev/sda1 /storage/emulated/0/Download ext4 rw,relatime 0 0
+";
+        assert!(noexec_in_mounts(
+            mounts,
+            Path::new("/storage/emulated/0/Documents/a.sh")
+        ));
+        assert!(!noexec_in_mounts(
+            mounts,
+            Path::new("/storage/emulated/0/Download/a.sh")
+        ));
+        assert!(!noexec_in_mounts(mounts, Path::new("/data/data/app/files/a.sh")));
+        assert!(noexec_in_mounts(
+            "/dev/fuse /mnt/my\\040dir fuse rw,noexec 0 0\n",
+            Path::new("/mnt/my dir/a.sh")
+        ));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    #[ignore = "cần quyền truy cập /storage/emulated/0/Download"]
+    fn exec_runs_script_and_binary_in_android_download() {
+        let home = Path::new("/storage/emulated/0/Download");
+        if !home.is_dir() {
+            return;
+        }
+        let mut tools = runtime("exec-download");
+        tools.exec_paths = vec![fs::canonicalize(home).unwrap()];
+
+        let script = home.join(format!(".harness_exec_script_{}.sh", std::process::id()));
+        fs::write(&script, "#!/bin/sh\necho download-script-ok\n").unwrap();
+        let result = tools.execute(
+            "exec",
+            &args(&[("path", s(&script.to_string_lossy()))]),
+        );
+        let _ = fs::remove_file(&script);
+        assert!(result.ok, "{}", result.output);
+        assert!(result.output.contains("download-script-ok"), "{}", result.output);
+
+        let source = std::env::var_os("PREFIX")
+            .map(|prefix| PathBuf::from(prefix).join("bin/bash"))
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                let path = Path::new("/system/bin/sh");
+                path.is_file().then(|| path.to_path_buf())
+            })
+            .or_else(|| find_in_path("bash"));
+        assert!(source.is_some(), "không tìm thấy binary shell thật để test");
+        if let Some(source) = source {
+            let binary = home.join(format!(".harness_exec_bin_{}", std::process::id()));
+            fs::copy(&source, &binary).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mut permissions = fs::metadata(&binary).unwrap().permissions();
+                permissions.set_mode(0o755);
+                fs::set_permissions(&binary, permissions).unwrap();
+            }
+            assert!(
+                noexec_mount(&binary),
+                "{} phải nằm trên mount noexec để kiểm chứng copy",
+                binary.display()
+            );
+            let result = tools.execute(
+                "exec",
+                &args(&[
+                    ("path", s(&binary.to_string_lossy())),
+                    ("args", Json::Arr(vec![s("-c"), s("echo download-binary-ok")])),
+                ]),
+            );
+            let _ = fs::remove_file(&binary);
+            assert!(result.ok, "{}", result.output);
+            assert!(
+                result.output.contains("download-binary-ok"),
+                "{}",
+                result.output
+            );
+        }
     }
 }

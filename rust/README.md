@@ -3,7 +3,7 @@
 Host production nằm trong thư mục này.
 
 > Đã có: provider OpenAI-compatible (JSON + SSE), vòng lặp agent với tool
-> `read/write/edit/bash/glob/ls/grep/todo/question` + `search/fetch` (mạng, có
+> `read/write/edit/bash/exec/glob/ls/grep/todo/question` + `search/fetch` (mạng, có
 > approval + SSRF guard), router free + health,
 > session JSONL, web UI nhúng trong binary, memory L1-L3, verify engine, và
 > compute core Rust (cosine top-k + softmax) tích hợp trong binary.

@@ -210,5 +210,13 @@
   `pkg`/`apt-get`/`dnf`/`pacman`/`apk`/`zypper`/`brew`, không cần sudo trên
   Termux, và báo rõ khi máy không có package manager. `install.sh --with-deps`
   tải script này từ nhánh `main`.
-- Số test đúng tại thời điểm này: **109**. Lệnh:
+- Số test đúng tại thời điểm này: **116** (+1 test Android Download `#[ignore]`). Lệnh:
   `cd rust && CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$PWD/scripts/android-linker.sh" PREFIX="$PREFIX" cargo test --workspace`.
+- Đã kiểm chứng thật trên máy Android: `/storage/emulated/0` là mount
+  `rw,nosuid,nodev,noexec`; chạy `./file` trả exit 126, nhưng `sh file.sh` chạy
+  được và file copy sang `/data/data/.../.opencode/tmp` chạy được. Tool `exec`
+  chạy đúng cả script lẫn binary copy từ `Download` (test `#[ignore]`
+  `exec_runs_script_and_binary_in_android_download`).
+- `exec_paths` chỉ là allowlist cho `exec`; không thay đổi path jail của
+  `read`/`write`/`edit`. `copy=true` hữu ích khi mount báo exec nhưng SELinux
+  vẫn chặn `execve`.

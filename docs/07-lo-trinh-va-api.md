@@ -119,7 +119,7 @@ hoặc dựa vào polling `/messages` khi chỉ có `EventSource`.
 
 - [x] Session JSONL + replay + event schema.
 - [x] Router provider OpenAI-compatible, fallback, health/cooldown.
-- [x] Tool read/write/edit/bash/glob/grep/ls/todo/question.
+- [x] Tool read/write/edit/bash/exec/glob/grep/ls/todo/question.
 - [x] Path jail, secret scanner, approval CLI.
 - [x] CLI `run`, `serve`, `replay`, `health`, `models`.
 

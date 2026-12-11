@@ -2,7 +2,7 @@
 //!
 //! Đã có: chọn model free + fallback + health dùng chung file với prototype
 //! OpenAI-compatible thật (JSON/SSE), vòng lặp agent với
-//! tool runtime (read/write/edit/bash/glob/ls/grep/todo, search/fetch có kiểm soát
+//! tool runtime (read/write/edit/bash/exec/glob/ls/grep/todo, search/fetch có kiểm soát
 //! mạng), CLI `run`/`serve`,
 //! và compute core Rust (cosine top-k + softmax) tích hợp trong binary.
 //!
@@ -717,6 +717,7 @@ fn unsupported_config_keys(table: &toml_lite::Table) -> Vec<String> {
         "tools.bash.network",
         "sandbox.workspace",
         "sandbox.follow_symlinks",
+        "sandbox.exec_paths",
         "sandbox.deny_paths",
         "secrets.mode",
         "secrets.patterns",
@@ -1097,6 +1098,46 @@ fn cmd_doctor(args: &[String]) -> Result<u8, String> {
         );
         for pattern in invalid_patterns {
             println!("  - {pattern}");
+        }
+    }
+    if let Some(items) = crate::toml_lite::get_arr(&table, "sandbox.exec_paths") {
+        let mut lines = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for item in items {
+            let crate::toml_lite::Value::Str(raw) = item else {
+                continue;
+            };
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            match std::fs::canonicalize(raw) {
+                Ok(path) if path.is_dir() => {
+                    if !seen.insert(path.clone()) {
+                        // `/sdcard/Download` và `/storage/emulated/0/Download`
+                        // canonicalize về cùng một thư mục.
+                        continue;
+                    }
+                    if crate::tools::noexec_mount(&path) {
+                        lines.push(format!(
+                            "  - {} (noexec: script chạy qua interpreter, binary được copy)",
+                            path.display()
+                        ));
+                    } else {
+                        lines.push(format!("  - {}", path.display()));
+                    }
+                }
+                _ => lines.push(format!("  - {raw} (không tồn tại, đã bỏ qua)")),
+            }
+        }
+        if !lines.is_empty() {
+            println!(
+                "exec paths    : {} thư mục cho tool `exec`",
+                seen.len()
+            );
+            for line in lines {
+                println!("{line}");
+            }
         }
     }
     println!("{}", crate::brain::environment_report(&settings.workdir));

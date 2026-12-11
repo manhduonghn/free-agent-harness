@@ -100,6 +100,14 @@ timeout_ms       = 20000
 [sandbox]
 workspace        = "."
 follow_symlinks  = false
+# Thư mục ngoài workspace chỉ được phép *chạy file* qua tool `exec`
+# (không mở quyền read/write). Trên Android /storage/emulated/0 là ổ noexec:
+# script được chạy qua interpreter, binary được copy sang app data rồi exec.
+# Path không tồn tại trên nền tảng hiện tại sẽ bị bỏ qua.
+exec_paths = [
+  "/storage/emulated/0/Download",
+  "/sdcard/Download",
+]
 deny_paths = [
   ".git/",
   ".env",

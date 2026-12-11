@@ -10,7 +10,7 @@ cấp API ổn định để viết chat app native trong môi trường Android
 > **Execution Verification Engine** (chặn kết luận khi chưa test/đọc diff, phát hiện
 > lặp tool, không tiến triển, regression),
 > và **`harness serve` với API native cho chat app**. Có `run`/`serve`/`models`/`health`/`memory`/`doctor`,
-> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/glob/ls/grep/todo,
+> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/exec/glob/ls/grep/todo,
 > search/fetch có kiểm soát mạng),
 > router + health dùng chung file, session JSONL dùng chung, và
 > **UI web JS thuần** (`web/index.html` + `web/app.js`, không cần Node/build) nhúng trong binary.
@@ -85,6 +85,26 @@ curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main
 Script tự nhận diện `pkg` (Termux), `apt-get`, `dnf`, `pacman`, `apk`, `zypper`,
 `brew`; không cần root trên Termux, dùng `sudo`/`doas` ở nơi khác. Script **không**
 cài sandbox OS (bubblewrap/namespace); đó vẫn là việc cấu hình riêng.
+
+### Chạy file trong Download trên Android
+
+`/storage/emulated/0` (kể cả `Download`) là ổ `noexec`, nên chạy trực tiếp
+`./file` sẽ trả `Permission denied`. Tool `exec` xử lý sẵn: script được chạy qua
+interpreter, binary được copy sang app data rồi `chmod +x` và chạy.
+
+Thêm thư mục được phép chạy vào `config/harness.toml`:
+
+```toml
+[sandbox]
+exec_paths = ["/storage/emulated/0/Download"]
+```
+
+Sau đó gọi tool `exec` với `path` tuyệt đối (hoặc tương đối nếu file nằm trong
+workspace). `read`/`write` vẫn bị giới hạn trong workspace; `exec_paths` chỉ mở
+quyền chạy file.
+
+Trên Termux, chạy `termux-setup-storage` một lần và cấp quyền để app đọc được
+`/storage/emulated/0/Download`.
 
 ### Pre-release (mỗi commit)
 

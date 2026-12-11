@@ -173,6 +173,21 @@
   asset `linux-aarch64` (glibc) cho Ubuntu/proot arm64; chặn Alpine/musl x86_64
   bằng thông báo rõ. Sửa downloader theo `pkg`/`apt-get`/`dnf`/`pacman`/`apk`/`brew`.
 
+## 2026-12-11 — `exec` chạy file trên ổ noexec (Android `/storage/emulated/0`)
+
+- `/storage/emulated/0` và `/sdcard` là mount FUSE `noexec`: `execve` trực tiếp
+  trả `EACCES`/exit 126, nhưng `sh file.sh`, chạy qua interpreter, và file được
+  copy sang app data rồi `chmod +x` vẫn chạy bình thường.
+- Thêm tool `exec` và `[sandbox].exec_paths` (mặc định
+  `/storage/emulated/0/Download`, `/sdcard/Download`). `exec_paths` chỉ mở quyền
+  chạy file; `read`/`write`/`edit` vẫn bị giới hạn trong workspace.
+- `exec` tự chọn cách chạy: shebang → interpreter; đuôi `.sh/.py/.js/...` →
+  interpreter; binary/ELF, ổ noexec hoặc file không có exec bit → copy sang
+  `$TMPDIR`/`$PREFIX/tmp`/`~/.cache/harness/exec` rồi chmod 755. `copy=true` ép
+  copy; `interpreter=...` ép interpreter.
+- `args` truyền trực tiếp vào process (không nối chuỗi shell), nên dấu cách,
+  `;`, `$(...)` là dữ liệu; timeout/process-group/output cap dùng chung `bash`.
+
 ## 2026-12-11 — `harness repair` tự sửa gói khi không transport nào chạy
 
 - Lỗi `SSL_set_quic_tls_early_data_enabled` là libcurl cần libssl mới hơn
