@@ -264,6 +264,128 @@ fn request_head(request: &Request, url: &Url) -> String {
     head
 }
 
+/// Bọc body thô thành reader đã xử lý `Transfer-Encoding: chunked` và
+/// `Content-Length` (curl tự làm việc này, TCP/openssl thì không).
+fn decoded_body<R>(
+    status: u16,
+    headers: &BTreeMap<String, String>,
+    reader: R,
+) -> Box<dyn BufRead + Send>
+where
+    R: BufRead + Send + 'static,
+{
+    if status == 204 || status == 304 {
+        return Box::new(BufReader::new(std::io::empty()));
+    }
+    let chunked = headers
+        .get("transfer-encoding")
+        .map(|value| value.to_ascii_lowercase().contains("chunked"))
+        .unwrap_or(false);
+    if chunked {
+        return Box::new(BufReader::new(ChunkedReader {
+            inner: reader,
+            remaining: 0,
+            finished: false,
+        }));
+    }
+    if let Some(length) = headers
+        .get("content-length")
+        .and_then(|value| value.trim().parse::<usize>().ok())
+    {
+        return Box::new(BufReader::new(LimitedReader {
+            inner: reader,
+            remaining: length,
+        }));
+    }
+    Box::new(reader)
+}
+
+struct LimitedReader<R> {
+    inner: R,
+    remaining: usize,
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() || self.remaining == 0 {
+            return Ok(0);
+        }
+        let want = buffer.len().min(self.remaining);
+        let read = self.inner.read(&mut buffer[..want])?;
+        self.remaining -= read;
+        Ok(read)
+    }
+}
+
+struct ChunkedReader<R: BufRead> {
+    inner: R,
+    remaining: usize,
+    finished: bool,
+}
+
+impl<R: BufRead> ChunkedReader<R> {
+    fn read_chunk_size(&mut self) -> std::io::Result<usize> {
+        loop {
+            let mut line = String::new();
+            if self.inner.read_line(&mut line)? == 0 {
+                return Ok(0);
+            }
+            let size = line.split(';').next().unwrap_or("").trim();
+            if size.is_empty() {
+                continue;
+            }
+            return usize::from_str_radix(size, 16).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("chunk size hỏng: {size:?}"),
+                )
+            });
+        }
+    }
+
+    fn read_trailers(&mut self) -> std::io::Result<()> {
+        loop {
+            let mut line = String::new();
+            if self.inner.read_line(&mut line)? == 0 || line.trim().is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<R: BufRead> Read for ChunkedReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() || self.finished {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let size = self.read_chunk_size()?;
+            if size == 0 {
+                self.read_trailers()?;
+                self.finished = true;
+                return Ok(0);
+            }
+            self.remaining = size;
+        }
+        let want = buffer.len().min(self.remaining);
+        let read = self.inner.read(&mut buffer[..want])?;
+        if read == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "chunked body kết thúc sớm",
+            ));
+        }
+        self.remaining -= read;
+        if self.remaining == 0 {
+            // Mỗi chunk kết thúc bằng CRLF.
+            let mut crlf = [0u8; 2];
+            self.inner.read_exact(&mut crlf)?;
+        }
+        Ok(read)
+    }
+}
+
 // -- TCP transport -----------------------------------------------------
 
 pub struct TcpTransport {
@@ -321,7 +443,8 @@ impl Transport for TcpTransport {
 
         let mut reader = BufReader::new(stream);
         let (status, headers) = read_head(&mut reader)?;
-        Ok(Response::new(status, headers, Box::new(reader)))
+        let body = decoded_body(status, &headers, reader);
+        Ok(Response::new(status, headers, body))
     }
 }
 
@@ -574,16 +697,19 @@ impl Transport for OpenSslTransport {
 
         let mut reader = BufReader::new(stdout);
         match read_head_skipping_banner(&mut reader) {
-            Ok((status, headers)) => Ok(Response::new(
-                status,
-                headers,
-                Box::new(GuardedBody {
-                    reader,
-                    child,
-                    cancel: Some(cancel),
-                    stdin: Some(stdin),
-                }),
-            )),
+            Ok((status, headers)) => {
+                let body = decoded_body(
+                    status,
+                    &headers,
+                    GuardedBody {
+                        reader,
+                        child,
+                        cancel: Some(cancel),
+                        stdin: Some(stdin),
+                    },
+                );
+                Ok(Response::new(status, headers, body))
+            }
             Err(err) => Err(child_error(&child, cancel, &err)),
         }
     }
@@ -870,6 +996,45 @@ mod tests {
         let mut body = String::new();
         reader.read_to_string(&mut body).unwrap();
         assert_eq!(body, "hello");
+    }
+
+    #[test]
+    fn decodes_chunked_body() {
+        let raw = b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n";
+        let headers = BTreeMap::from([(
+            "transfer-encoding".to_string(),
+            "chunked".to_string(),
+        )]);
+        let mut body = decoded_body(200, &headers, BufReader::new(&raw[..]));
+        let mut text = String::new();
+        body.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "Wikipedia");
+    }
+
+    #[test]
+    fn decodes_chunked_sse_lines() {
+        let raw = b"d\r\ndata: hello\n\n\r\n0\r\n\r\n";
+        let headers = BTreeMap::from([(
+            "transfer-encoding".to_string(),
+            "chunked; charset=utf-8".to_string(),
+        )]);
+        let mut body = decoded_body(200, &headers, BufReader::new(&raw[..]));
+        let mut line = String::new();
+        body.read_line(&mut line).unwrap();
+        assert_eq!(line, "data: hello\n");
+        line.clear();
+        body.read_line(&mut line).unwrap();
+        assert_eq!(line, "\n");
+    }
+
+    #[test]
+    fn limits_content_length_body() {
+        let raw = b"helloEXTRA";
+        let headers = BTreeMap::from([("content-length".to_string(), "5".to_string())]);
+        let mut body = decoded_body(200, &headers, BufReader::new(&raw[..]));
+        let mut text = String::new();
+        body.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "hello");
     }
 
     struct FailingTransport {
