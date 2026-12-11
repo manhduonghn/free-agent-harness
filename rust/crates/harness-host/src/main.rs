@@ -1,0 +1,1129 @@
+//! Rust host của Free Agent Harness.
+//!
+//! Đã có: chọn model free + fallback + health dùng chung file với prototype
+//! OpenAI-compatible thật (JSON/SSE), vòng lặp agent với
+//! tool runtime (read/write/edit/bash/glob/ls/grep/todo), CLI `run`/`serve`,
+//! và compute core Rust (cosine top-k + softmax) tích hợp trong binary.
+//!
+//! Xem `rust/README.md`.
+
+mod agent;
+mod brain;
+mod config;
+mod core;
+mod health;
+mod http;
+mod json;
+mod memory;
+mod provider;
+mod router;
+mod serve;
+mod session;
+mod toml_lite;
+mod tools;
+mod verify;
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use config::{Catalog, Settings};
+use core::NativeCore;
+use health::HealthStore;
+use json::Json;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let code = match run(&args) {
+        Ok(code) => code,
+        Err(message) => {
+            eprintln!("lỗi: {message}");
+            2
+        }
+    };
+    ExitCode::from(code)
+}
+
+fn run(args: &[String]) -> Result<u8, String> {
+    // Dạng nhanh: `harness` / `harness --web` / `harness --web:8787` / `harness --web:8787 mypass`
+    if args.is_empty() {
+        return cmd_serve(&[]);
+    }
+    if let Some(spec) = parse_web_shorthand(args) {
+        return cmd_serve(&spec);
+    }
+
+    // Cho phép `harness --port 8787 -C .` / `harness --no-auth` ... như dạng serve nhanh.
+    let first = args[0].as_str();
+    if matches!(first, "--host" | "--hostname" | "--port" | "-p" | "--secret" | "--pass" | "--password" | "--token" | "--no-auth" | "-C" | "--workdir" | "--dir" | "--cwd" | "--root") {
+        return cmd_serve(args);
+    }
+
+    match first {
+        "-h" | "--help" | "help" => {
+            print_help();
+            Ok(0)
+        }
+        "-V" | "--version" | "version" => {
+            println!("harness {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        "update" | "--update" | "upgrade" => cmd_update(&args[1..]),
+        "models" => cmd_models(),
+        "health" => cmd_health(&args[1..]),
+        "memory" => cmd_memory(&args[1..]),
+        "doctor" => cmd_doctor(&args[1..]),
+        "serve" | "web" | "app" | "ui" | "chat" => cmd_serve(&args[1..]),
+        "run" => cmd_run(&args[1..]),
+        "core" => cmd_core(&args[1..]),
+        other => Err(format!("lệnh không hỗ trợ: {other} (chạy `harness --help`)")),
+    }
+}
+
+/// Hỗ trợ:
+///   --web
+///   --web:PORT
+///   --web:PORT:PASS
+///   --web PORT [PASS] [cờ khác...]
+///   --web PASS [cờ khác...]   (nếu PASS không phải số)
+/// Các cờ khác (-C/--root/--host/--no-auth/...) được chuyển tiếp nguyên vẹn.
+fn parse_web_shorthand(args: &[String]) -> Option<Vec<String>> {
+    let first = args.first()?.as_str();
+    if !(first == "--web" || first.starts_with("--web:")) {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut i: usize = 1;
+    let rest = &first["--web".len()..];
+
+    if rest.is_empty() {
+        // --web [PORT] [PASS] [...flags]
+        if let Some(p) = args.get(i) {
+            if !p.starts_with('-') && p.chars().all(|c| c.is_ascii_digit()) {
+                out.push("--port".to_string());
+                out.push(p.clone());
+                i += 1;
+                if let Some(pass) = args.get(i) {
+                    if !pass.starts_with('-') {
+                        out.push("--secret".to_string());
+                        out.push(pass.clone());
+                        i += 1;
+                    }
+                }
+            } else if !p.starts_with('-') {
+                // --web mypass [...]
+                out.push("--secret".to_string());
+                out.push(p.clone());
+                i += 1;
+            }
+        }
+    } else if let Some(spec) = rest.strip_prefix(':') {
+        if !spec.is_empty() {
+            let mut parts = spec.splitn(2, ':');
+            let port_or_pass = parts.next().unwrap_or("");
+            let pass_inline = parts.next();
+            if port_or_pass.chars().all(|c| c.is_ascii_digit()) {
+                out.push("--port".to_string());
+                out.push(port_or_pass.to_string());
+                if let Some(pass) = pass_inline {
+                    if !pass.is_empty() {
+                        out.push("--secret".to_string());
+                        out.push(pass.to_string());
+                    }
+                } else if let Some(pass) = args.get(i) {
+                    if !pass.starts_with('-') {
+                        out.push("--secret".to_string());
+                        out.push(pass.clone());
+                        i += 1;
+                    }
+                }
+            } else {
+                // --web:password (hoặc --web:host? không hỗ trợ; coi là password)
+                out.push("--secret".to_string());
+                out.push(spec.to_string());
+            }
+        }
+    } else {
+        return None;
+    }
+
+    // chuyển tiếp các cờ còn lại (-C, --host, --root, --no-auth, ...)
+    while i < args.len() {
+        out.push(args[i].clone());
+        i += 1;
+    }
+    Some(out)
+}
+
+fn cmd_models() -> Result<u8, String> {
+    let catalog = Catalog::load(None);
+    for provider in &catalog.providers {
+        println!("{}  {}", provider.id, provider.base_url);
+        for model in &provider.models {
+            let tag = if config::is_free_model(&model.id) {
+                "free"
+            } else {
+                "paid"
+            };
+            println!("  - {:<48} {tag}", model.id);
+        }
+        if provider.train_on_prompts {
+            println!("    ! prompt có thể được dùng để huấn luyện");
+        }
+    }
+    Ok(0)
+}
+
+fn cmd_health(args: &[String]) -> Result<u8, String> {
+    let json_output = args.iter().any(|arg| arg == "--json");
+    let reset = args.iter().any(|arg| arg == "--reset");
+    let settings = Settings::from_env()?;
+    let mut store = HealthStore::new(Some(settings.health_path.clone()));
+    if reset {
+        let removed = store.reset(None);
+        store.save().map_err(|err| err.to_string())?;
+        println!("đã xoá dữ liệu health của {removed} mục");
+        return Ok(0);
+    }
+    let rows = store.snapshot();
+    if json_output {
+        let mut models = Vec::new();
+        for row in &rows {
+            models.push(Json::Obj(BTreeMap::from([
+                ("provider".to_string(), Json::Str(row.provider.clone())),
+                ("model".to_string(), Json::Str(row.model.clone())),
+                (
+                    "requests".to_string(),
+                    Json::Num(row.health.requests as f64),
+                ),
+                ("errors".to_string(), Json::Num(row.health.errors as f64)),
+                (
+                    "consecutive_failures".to_string(),
+                    Json::Num(row.health.consecutive_failures as f64),
+                ),
+                (
+                    "error_rate".to_string(),
+                    Json::Num((row.health.error_rate() * 1000.0).round() / 1000.0),
+                ),
+                (
+                    "latency_ema_s".to_string(),
+                    Json::Num((row.health.latency_ema_s * 1000.0).round() / 1000.0),
+                ),
+                (
+                    "cooldown_left_s".to_string(),
+                    Json::Num((row.cooldown_left_s * 10.0).round() / 10.0),
+                ),
+                (
+                    "last_status".to_string(),
+                    row.health
+                        .last_status
+                        .map(|status| Json::Num(status as f64))
+                        .unwrap_or(Json::Null),
+                ),
+                (
+                    "last_error".to_string(),
+                    row.health
+                        .last_error
+                        .clone()
+                        .map(Json::Str)
+                        .unwrap_or(Json::Null),
+                ),
+                ("updated".to_string(), Json::Num(row.health.updated)),
+            ])));
+        }
+        let payload = Json::Obj(BTreeMap::from([
+            (
+                "path".to_string(),
+                Json::Str(settings.health_path.display().to_string()),
+            ),
+            ("models".to_string(), Json::Arr(models)),
+        ]));
+        println!("{}", json::stringify(&payload));
+        return Ok(0);
+    }
+    println!("[health] {}", settings.health_path.display());
+    if rows.is_empty() {
+        println!("(chưa có dữ liệu; chạy vài request để router học)");
+        return Ok(0);
+    }
+    for row in rows {
+        let state = if row.cooldown_left_s > 0.0 {
+            format!("cooldown {:.0}s", row.cooldown_left_s)
+        } else {
+            "sẵn sàng".to_string()
+        };
+        println!(
+            "  {}/{}\n    request={} lỗi={} latency~{:.2}s • {}",
+            row.provider,
+            row.model,
+            row.health.requests,
+            row.health.errors,
+            row.health.latency_ema_s,
+            state
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_memory(args: &[String]) -> Result<u8, String> {
+    let mut query: Vec<String> = Vec::new();
+    let mut layer: Option<String> = None;
+    let mut kind: Option<String> = None;
+    let mut status: Option<String> = Some("active".to_string());
+    let mut limit = 20usize;
+    let mut json_output = false;
+    let mut stats = false;
+    let mut list = false;
+    let mut forget: Option<u64> = None;
+    let mut hard = false;
+    let mut prune: Option<Option<i64>> = None;
+    let mut add: Option<String> = None;
+    let mut title = String::new();
+    let mut key: Option<String> = None;
+    let mut show: Option<u64> = None;
+    let mut by_key: Option<String> = None;
+    let mut set_status: Option<(u64, String)> = None;
+    let mut workdir: Option<PathBuf> = None;
+    let mut index = 0;
+
+    while index < args.len() {
+        match args[index].as_str() {
+            "-h" | "--help" => {
+                println!(
+                    "harness-host memory [từ khoá] [cờ]\n\
+                     \n\
+                     Xem/tìm/ghi/xoá trí nhớ L1–L3 (JSON tại $HARNESS_HOME/memory.json).\n\
+                       --layer L1|L2|L3   lọc theo tầng\n\
+                       --kind KIND        lọc theo loại (goal, decision, todo, error, …)\n\
+                       --status STATUS    active|resolved|stale|deleted|all (mặc định active)\n\
+                       --limit N          số kết quả tối đa (mặc định 20)\n\
+                     --stats            in thống kê\n\
+                     --list             liệt kê thay vì tìm kiếm\n\
+                       --show ID          in chi tiết một mục\n\
+                       --by-key KEY       in mục theo dedupe key\n\
+                       --set-status ID S  đổi trạng thái một mục\n\
+                     --forget ID        xoá mềm (--hard để xoá vĩnh viễn)\n\
+                     --prune [NGAY]     đánh dấu stale mục cũ (mặc định theo cấu hình)\n\
+                     --add TEXT         ghi một mục (mặc định L3/fact)\n\
+                     --title TEXT       tiêu đề khi --add\n\
+                     --key KEY          dedupe key khi --add\n\
+                     --json             xuất JSON\n\
+                     -C/--workdir DIR   workspace để lọc/ghi"
+                );
+                return Ok(0);
+            }
+            "--layer" => {
+                layer = Some(take_value(args, &mut index, "--layer")?);
+            }
+            "--kind" => {
+                kind = Some(take_value(args, &mut index, "--kind")?);
+            }
+            "--status" => {
+                status = Some(take_value(args, &mut index, "--status")?);
+            }
+            "--limit" => {
+                limit = take_value(args, &mut index, "--limit")?
+                    .parse()
+                    .map_err(|_| "--limit phải là số nguyên dương".to_string())?;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            "--stats" => {
+                stats = true;
+                index += 1;
+            }
+            "--list" => {
+                list = true;
+                index += 1;
+            }
+            "--show" => {
+                show = Some(
+                    take_value(args, &mut index, "--show")?
+                        .parse()
+                        .map_err(|_| "--show cần ID số".to_string())?,
+                );
+            }
+            "--by-key" => {
+                by_key = Some(take_value(args, &mut index, "--by-key")?);
+            }
+            "--set-status" => {
+                let id = take_value(args, &mut index, "--set-status")?
+                    .parse()
+                    .map_err(|_| "--set-status cần ID số".to_string())?;
+                let value = take_value(args, &mut index, "--set-status")?;
+                set_status = Some((id, value));
+            }
+            "--forget" => {
+                forget = Some(
+                    take_value(args, &mut index, "--forget")?
+                        .parse()
+                        .map_err(|_| "--forget cần ID số".to_string())?,
+                );
+            }
+            "--hard" => {
+                hard = true;
+                index += 1;
+            }
+            "--prune" => {
+                let next = args.get(index + 1);
+                if let Some(value) = next.filter(|value| !value.starts_with('-')) {
+                    prune = Some(Some(
+                        value
+                            .parse()
+                            .map_err(|_| "--prune cần số ngày".to_string())?,
+                    ));
+                    index += 2;
+                } else {
+                    prune = Some(None);
+                    index += 1;
+                }
+            }
+            "--add" => {
+                add = Some(take_value(args, &mut index, "--add")?);
+            }
+            "--title" => {
+                title = take_value(args, &mut index, "--title")?;
+            }
+            "--key" => {
+                key = Some(take_value(args, &mut index, "--key")?);
+            }
+            "-C" | "--workdir" => {
+                workdir = Some(PathBuf::from(take_value(args, &mut index, "--workdir")?));
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("cờ memory không hỗ trợ: {other}"));
+            }
+            other => {
+                query.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+
+    let config = memory::MemoryConfig::load();
+    let store = memory::MemoryStore::open(&config);
+    let workdir = match workdir {
+        Some(dir) => dir,
+        None => env::current_dir().map_err(|err| format!("không đọc được cwd: {err}"))?,
+    };
+    let workspace = std::fs::canonicalize(&workdir)
+        .unwrap_or(workdir)
+        .display()
+        .to_string();
+
+    if let Some(content) = add {
+        let layer = layer.as_deref().unwrap_or("L3");
+        let kind = kind.as_deref().unwrap_or("fact");
+        let title = if title.trim().is_empty() {
+            content.chars().take(120).collect::<String>()
+        } else {
+            title.clone()
+        };
+        let item = store.add(
+            layer,
+            kind,
+            &title,
+            &content,
+            key.as_deref(),
+            "active",
+            3,
+            "",
+            &workspace,
+            0,
+        );
+        match item {
+            Some(item) => {
+                if json_output {
+                    println!("{}", json::stringify(&item.as_json(None)));
+                } else {
+                    println!(
+                        "đã ghi {}/{} #{}: {}",
+                        item.layer, item.kind, item.id, item.title
+                    );
+                }
+                Ok(0)
+            }
+            None => Err("không ghi được memory (kiểm tra [memory] enabled/path)".to_string()),
+        }
+    } else if let Some(id) = show {
+        match store.get(id) {
+            Some(item) => {
+                println!("{}", json::stringify(&item.as_json(None)));
+                Ok(0)
+            }
+            None => Err(format!("không tìm thấy memory #{id}")),
+        }
+    } else if let Some(key) = by_key {
+        match store.get_by_key(&key) {
+            Some(item) => {
+                println!("{}", json::stringify(&item.as_json(None)));
+                Ok(0)
+            }
+            None => Err(format!("không tìm thấy memory với key {key}")),
+        }
+    } else if let Some((id, value)) = set_status {
+        match store.set_status(id, &value) {
+            Some(item) => {
+                println!("đã đổi #{} sang {}", item.id, item.status);
+                Ok(0)
+            }
+            None => Err(format!("không đổi được trạng thái memory #{id}")),
+        }
+    } else if let Some(id) = forget {
+        let ok = store.forget(id, hard);
+        println!(
+            "{} memory #{id}",
+            if ok {
+                "đã xoá"
+            } else {
+                "không tìm thấy"
+            }
+        );
+        Ok(if ok { 0 } else { 1 })
+    } else if let Some(days) = prune {
+        let days = days.unwrap_or(config.prune_after_days);
+        let count = store.prune(days);
+        println!("đã đánh dấu stale {count} memory cũ hơn {days} ngày");
+        Ok(0)
+    } else if stats || (!list && query.is_empty()) {
+        let stats = store.stats();
+        if json_output {
+            println!("{}", json::stringify(&stats));
+        } else {
+            let path = stats.get("path").and_then(Json::as_str).unwrap_or("(tắt)");
+            println!("memory       : {path}");
+            println!(
+                "tổng         : {}",
+                stats.get("total").and_then(Json::as_u64).unwrap_or(0)
+            );
+            for key in ["by_layer", "by_status"] {
+                if let Some(map) = stats.get(key).and_then(Json::as_obj) {
+                    for (label, value) in map {
+                        println!("  {label:<12}: {}", value.as_u64().unwrap_or(0));
+                    }
+                }
+            }
+        }
+        Ok(0)
+    } else {
+        let text = query.join(" ");
+        let layers = layer.as_deref().map(|value| vec![value]);
+        let kinds = kind.as_deref().map(|value| vec![value]);
+        let status_filter = match status.as_deref() {
+            Some("all") | None => None,
+            Some(value) => Some(value),
+        };
+        let items = if list {
+            store.list_items(
+                layers.as_deref(),
+                kinds.as_deref(),
+                status_filter,
+                Some(&workspace),
+                None,
+                limit,
+                status_filter.is_none(),
+            )
+        } else {
+            store.search(
+                &text,
+                layers.as_deref(),
+                kinds.as_deref(),
+                status_filter,
+                Some(&workspace),
+                None,
+                limit,
+            )
+        };
+        if json_output {
+            let values: Vec<Json> = items.iter().map(|item| item.as_json(None)).collect();
+            println!("{}", json::stringify(&Json::Arr(values)));
+            return Ok(0);
+        }
+        if items.is_empty() {
+            println!("không tìm thấy memory phù hợp");
+            return Ok(1);
+        }
+        for item in items {
+            println!(
+                "#{} [{}/{}/{}] {}  (score {:.2})",
+                item.id, item.layer, item.kind, item.status, item.title, item.score
+            );
+            let preview = item.content.trim().replace('\n', " ");
+            if !preview.is_empty() && preview != item.title {
+                println!("   {}", preview.chars().take(300).collect::<String>());
+            }
+        }
+        Ok(0)
+    }
+}
+
+fn cmd_serve(args: &[String]) -> Result<u8, String> {
+    let mut host = "127.0.0.1".to_string();
+    let mut port = 8_787u16;
+    let mut secret: Option<String> = env::var("HARNESS_SERVE_SECRET").ok();
+    let mut no_auth = false;
+    let mut root: Option<PathBuf> = None;
+    let mut workdir: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--host" | "--hostname" => {
+                let flag = args[index].clone();
+                host = take_value(args, &mut index, &flag)?;
+            }
+            "--port" | "-p" => {
+                let flag = args[index].clone();
+                port = take_value(args, &mut index, &flag)?
+                    .parse()
+                    .map_err(|_| "port không hợp lệ".to_string())?;
+            }
+            "--secret" | "--pass" | "--password" | "--token" => {
+                let flag = args[index].clone();
+                secret = Some(take_value(args, &mut index, &flag)?);
+            }
+            "--no-auth" => {
+                no_auth = true;
+                index += 1;
+            }
+            "-C" | "--workdir" | "--dir" | "--cwd" => {
+                let flag = args[index].clone();
+                workdir = Some(PathBuf::from(take_value(args, &mut index, &flag)?));
+            }
+            "--root" => {
+                root = Some(PathBuf::from(take_value(args, &mut index, "--root")?));
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness serve|web [--web] [-C DIR] [--host 127.0.0.1] [--port 8787] [--secret PASS] [--no-auth] [--root DIR]\n\
+                     \n\
+                     Gọn:\n\
+                       harness                         mở web UI (mặc định)\n\
+                       harness --web:8888              chọn cổng\n\
+                       harness --web:8888 mypass       đặt mật khẩu cố định\n\
+                     \n\
+                     Cờ:\n\
+                       -C, --workdir DIR  workspace mặc định\n\
+                       --host H           host bind (mặc định 127.0.0.1)\n\
+                       --port P           cổng (mặc định 8787)\n\
+                       --secret S         mật khẩu cố định (alias: --pass/--password/--token)\n\
+                       --no-auth          tắt xác thực (chỉ local)\n\
+                       --root DIR         chỉ cho tạo phiên trong DIR"
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ serve không hỗ trợ: {other}")),
+        }
+    }
+    let secret = if no_auth {
+        None
+    } else {
+        Some(secret.unwrap_or_else(random_secret))
+    };
+    let mut settings = Settings::from_env()?;
+    if std::env::var("HARNESS_APPROVAL").is_err() {
+        settings.approval = "full-auto".to_string();
+    }
+    // -C thắng --root; nếu chỉ có --root thì dùng root làm workspace mặc định để
+    // `serve --root DIR` chạy từ thư mục khác vẫn tạo được phiên.
+    if let Some(dir) = workdir.or_else(|| root.clone()) {
+        settings.workdir = std::fs::canonicalize(&dir)
+            .map_err(|err| format!("workspace không dùng được {}: {err}", dir.display()))?;
+    }
+    let catalog = Catalog::load(None);
+    serve::run(
+        settings,
+        catalog,
+        serve::ServeConfig {
+            host,
+            port,
+            secret,
+            root,
+        },
+    )?;
+    Ok(0)
+}
+
+fn cmd_doctor(args: &[String]) -> Result<u8, String> {
+    let mut workdir: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-C" | "--workdir" | "--root" => {
+                workdir = Some(PathBuf::from(take_value(args, &mut index, "--workdir")?));
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness-host doctor [-C DIR]\n\
+                     \n\
+                     In phiên bản, workspace, model, approval và báo cáo toolchain:\n\
+                     tool đã có/thiếu, package manager, lệnh cài gợi ý.\n\
+                     Không tự cài gì."
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ doctor không hỗ trợ: {other}")),
+        }
+    }
+    let mut settings = Settings::from_env()?;
+    if let Some(dir) = workdir {
+        settings.workdir = dir;
+    }
+    settings.ensure_workdir()?;
+    println!("harness-host  : {}", env!("CARGO_PKG_VERSION"));
+    println!("workdir       : {}", settings.workdir.display());
+    println!("model         : {}/{}", settings.provider, settings.model);
+    println!("approval      : {}", settings.approval);
+    let verify = verify::VerifyConfig::load();
+    if verify.enabled {
+        let auto = if verify.auto_run_tests {
+            "tự chạy test"
+        } else {
+            "chỉ nhắc"
+        };
+        println!(
+            "verify        : bật ({auto}, đọc diff: {}, tối đa {} lượt sửa)",
+            if verify.require_diff_review {
+                "có"
+            } else {
+                "không"
+            },
+            verify.max_repair_rounds
+        );
+    } else {
+        println!("verify        : tắt");
+    }
+    let memory = memory::MemoryConfig::load();
+    if memory.enabled {
+        println!(
+            "memory        : {} (ngân sách {} token, prune {} ngày)",
+            memory
+                .path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "(chưa có path)".to_string()),
+            memory.max_context_tokens,
+            memory.prune_after_days
+        );
+    } else {
+        println!("memory        : tắt");
+    }
+    println!("{}", crate::brain::environment_report(&settings.workdir));
+    Ok(0)
+}
+
+fn cmd_run(args: &[String]) -> Result<u8, String> {
+    let mut config = agent::AgentConfig::from_harness();
+    let mut model: Option<String> = None;
+    let mut provider: Option<String> = None;
+    let mut workdir: Option<PathBuf> = None;
+    let mut allow_paid = false;
+    let mut prompt: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--no-stream" => {
+                config.stream = false;
+                index += 1;
+            }
+            "--stream" => {
+                config.stream = true;
+                index += 1;
+            }
+            "--no-tools" => {
+                config.tools = false;
+                index += 1;
+            }
+            "--show-reasoning" => {
+                config.show_reasoning = true;
+                index += 1;
+            }
+            "--verbose" | "-v" => {
+                config.verbose_tools = true;
+                index += 1;
+            }
+            "--allow-paid" => {
+                allow_paid = true;
+                index += 1;
+            }
+            "--max-steps" => {
+                config.max_steps = take_value(args, &mut index, "--max-steps")?
+                    .parse()
+                    .map_err(|_| "--max-steps phải là số".to_string())?;
+                if config.max_steps == 0 {
+                    return Err("--max-steps phải > 0".to_string());
+                }
+            }
+            "--model" => {
+                model = Some(take_value(args, &mut index, "--model")?);
+            }
+            "--provider" => {
+                provider = Some(take_value(args, &mut index, "--provider")?);
+            }
+            "--workdir" | "--root" | "-C" | "--dir" | "--cwd" => {
+                let flag = args[index].clone();
+                workdir = Some(PathBuf::from(take_value(args, &mut index, &flag)?));
+            }
+            "--agent" => {
+                let value = take_value(args, &mut index, "--agent")?;
+                match value.as_str() {
+                    "build" | "plan" => config.agent = value,
+                    other => {
+                        return Err(format!("--agent không hợp lệ: {other} (chọn build, plan)"));
+                    }
+                }
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness-host run [cờ] \"prompt\"\n\
+                     \n\
+                     Cờ:\n\
+                       --no-stream            tắt SSE, nhận JSON một lần\n\
+                       --no-tools             không gửi tool schema, không cho bash\n\
+                       --model M              ghim model (bỏ fallback)\n\
+                       --provider P           ghim provider (bỏ fallback)\n\
+                       --max-steps N          giới hạn vòng lặp (mặc định 24)\n\
+                       --agent build|plan     build (sửa file) hoặc plan (chỉ đọc, lập kế hoạch)\n\
+                       --workdir DIR          workspace cho tool\n\
+                       --allow-paid           cho phép model không có nhãn free\n\
+                       --show-reasoning       in reasoning của model\n\
+                       --verbose              in đầy đủ output tool\n\
+                     \n\
+                     Biến môi trường: HARNESS_HOME, HARNESS_HEALTH, HARNESS_PROVIDER,\n\
+                     HARNESS_MODEL, HARNESS_BASE_URL, HARNESS_ALLOW_PAID=1, HARNESS_SHELL=0, OPENROUTER_API_KEY."
+                );
+                return Ok(0);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("cờ run không hỗ trợ: {other}"));
+            }
+            other => {
+                prompt.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+    let prompt = prompt.join(" ");
+    if prompt.trim().is_empty() {
+        return Err("thiếu prompt: harness-host run \"...\"".to_string());
+    }
+
+    let mut settings = Settings::from_env()?;
+    if let Some(dir) = workdir {
+        settings.workdir = dir;
+    }
+    if let Some(value) = model {
+        settings.model = value;
+        settings.pinned = true;
+    }
+    if let Some(value) = provider {
+        settings.provider = value;
+        settings.pinned = true;
+    }
+    if allow_paid {
+        settings.allow_paid = true;
+    }
+    settings.ensure_workdir()?;
+
+    let catalog = Catalog::load(None);
+    if settings.pinned && catalog.provider(&settings.provider).is_none() {
+        let known = catalog
+            .providers
+            .iter()
+            .map(|spec| spec.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "provider `{}` không có trong catalog ({known})",
+            settings.provider
+        ));
+    }
+
+    let shell_enabled = config.tools && env::var("HARNESS_SHELL").map(|v| v != "0").unwrap_or(true);
+    let mut tools =
+        tools::ToolRuntime::new(&settings.workdir, shell_enabled).map_err(|err| err.to_string())?;
+    if config.agent == "plan" {
+        tools.set_approval("plan", None);
+    }
+    let health = HealthStore::new(Some(settings.health_path.clone()));
+    let mut router = router::Router::new(&settings, &catalog, health);
+    config.apply_model_budget(&settings.provider, &settings.model, &catalog);
+
+    eprintln!(
+        "[run] {} · {}/{} · tools={} shell={} stream={} max_steps={} ctx={} out={} · transport={}",
+        settings.workdir.display(),
+        settings.provider,
+        settings.model,
+        config.tools,
+        shell_enabled,
+        config.stream,
+        config.max_steps,
+        config.context_limit,
+        config.max_output_tokens,
+        router.transport_name()
+    );
+
+    // Ghi session JSONL cho `run` (trước đây chỉ `serve` ghi).
+    let session = session::Session::create(&settings.session_home, &settings.workdir, None)
+        .map_err(|err| err.to_string())?;
+    eprintln!("[run] session: {}", session.id);
+
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut printed = false;
+    let outcome = agent::run_session(&mut router, &mut tools, &session, &prompt, &config, &cancel, &mut |_kind, chunk| {
+        printed = true;
+        let _ = out.write_all(chunk.as_bytes());
+        let _ = out.flush();
+    });
+    let _ = out.flush();
+    drop(out);
+    if printed {
+        eprintln!();
+    }
+
+    eprintln!(
+        "\n[run] {} · {} bước · {} request · {} tool · {}/{}",
+        outcome.outcome,
+        outcome.steps,
+        outcome.requests,
+        outcome.tool_calls,
+        if outcome.provider.is_empty() { &settings.provider } else { &outcome.provider },
+        if outcome.model.is_empty() { &settings.model } else { &outcome.model }
+    );
+    if let Some(verification) = outcome.verification.as_ref() {
+        if let Some(evidence) = verification.get("evidence") {
+            let changed = evidence
+                .get("changed_files")
+                .and_then(Json::as_arr)
+                .map(|files| files.len())
+                .unwrap_or(0);
+            let state = match outcome.verified {
+                Some(true) => "có bằng chứng kiểm chứng",
+                Some(false) => "chưa đủ bằng chứng",
+                None => "không có thay đổi cần kiểm chứng",
+            };
+            eprintln!("[verify] {state} • {changed} file đã sửa");
+        }
+    }
+    if outcome.outcome == "max_steps" || outcome.outcome == "aborted" || outcome.outcome == "failed" || outcome.outcome == "verify" {
+        if let Some(err) = &outcome.error { eprintln!("[run] {err}"); }
+        return Ok(1);
+    }
+    Ok(0)
+}
+
+fn cmd_update(args: &[String]) -> Result<u8, String> {
+    let mut version: Option<String> = None;
+    let mut no_start = true;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--version" => {
+                version = Some(take_value(args, &mut index, "--version")?);
+            }
+            "--start" => {
+                no_start = false;
+                index += 1;
+            }
+            "--no-start" => {
+                no_start = true;
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness update [--version vX.Y.Z] [--start|--no-start]\n\
+                     \n\
+                     Tải bản mới nhất (hoặc bản chỉ định) từ GitHub Releases và cài đè binary hiện tại.\n\
+                     Mặc định: --no-start."
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ update không hỗ trợ: {other}")),
+        }
+    }
+
+    let install_script = "https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh";
+    let current = std::env::current_exe().map_err(|e| format!("không xác định được binary hiện tại: {e}"))?;
+    let install_dir = current
+        .parent()
+        .ok_or_else(|| "không xác định được thư mục cài đặt".to_string())?;
+
+    let mut script = String::new();
+    script.push_str("set -euo pipefail; ");
+    script.push_str("if command -v curl >/dev/null 2>&1; then ");
+    script.push_str("curl -fsSL ");
+    script.push_str(&shell_quote(install_script));
+    script.push_str(" | bash -s -- --dir ");
+    script.push_str(&shell_quote(&install_dir.to_string_lossy()));
+    if no_start { script.push_str(" --no-start"); } else { script.push_str(" --start"); }
+    if let Some(v) = version.as_ref() {
+        script.push_str(" --version ");
+        script.push_str(&shell_quote(v));
+    }
+    script.push_str("; ");
+    script.push_str("elif command -v wget >/dev/null 2>&1; then ");
+    script.push_str("wget -qO- ");
+    script.push_str(&shell_quote(install_script));
+    script.push_str(" | bash -s -- --dir ");
+    script.push_str(&shell_quote(&install_dir.to_string_lossy()));
+    if no_start { script.push_str(" --no-start"); } else { script.push_str(" --start"); }
+    if let Some(v) = version.as_ref() {
+        script.push_str(" --version ");
+        script.push_str(&shell_quote(v));
+    }
+    script.push_str("; ");
+    script.push_str("else echo 'cần curl hoặc wget để update' >&2; exit 1; fi");
+
+    let status = std::process::Command::new("bash")
+        .arg("-lc")
+        .arg(script)
+        .status()
+        .map_err(|e| format!("không chạy được bash để update: {e}"))?;
+
+    if status.success() {
+        Ok(0)
+    } else {
+        Err(format!("update thất bại (exit code {:?})", status.code()))
+    }
+}
+
+fn shell_quote(value: &str) -> String {
+    if value.is_empty() {
+        return "''".to_string();
+    }
+    let mut out = String::from("'");
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\"'\"'");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+
+fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
+    if *index + 1 >= args.len() {
+        return Err(format!("thiếu giá trị cho {flag}"));
+    }
+    *index += 2;
+    Ok(args[*index - 1].clone())
+}
+fn cmd_core(args: &[String]) -> Result<u8, String> {
+    let mut json_output = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness core [--json]\n\
+                     \n\
+                     Tự kiểm tra compute core Rust (cosine top-k + softmax) tích hợp trong binary."
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ core không hỗ trợ: {other}")),
+        }
+    }
+    let core = NativeCore::new();
+    match core.self_test() {
+        Ok(lines) => {
+            if json_output {
+                let payload = Json::Obj(BTreeMap::from([
+                    ("ok".to_string(), Json::Bool(true)),
+                    ("engine".to_string(), Json::Str("rust-native".to_string())),
+                    ("abi_version".to_string(), Json::Num(core.version() as f64)),
+                    (
+                        "checks".to_string(),
+                        Json::Arr(lines.iter().cloned().map(Json::Str).collect()),
+                    ),
+                ]));
+                println!("{}", json::stringify(&payload));
+            } else {
+                println!("[core] rust-native (in-process)");
+                for line in &lines {
+                    println!("  {line}");
+                }
+                println!("[core] OK");
+            }
+            Ok(0)
+        }
+        Err(error) => {
+            if json_output {
+                let payload = Json::Obj(BTreeMap::from([
+                    ("ok".to_string(), Json::Bool(false)),
+                    ("engine".to_string(), Json::Str("rust-native".to_string())),
+                    ("error".to_string(), Json::Str(error.clone())),
+                ]));
+                println!("{}", json::stringify(&payload));
+            } else {
+                eprintln!("[core] lỗi: {error}");
+            }
+            Ok(1)
+        }
+    }
+}
+
+
+fn random_secret() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        if f.read_exact(&mut bytes).is_ok() {
+            return bytes.iter().map(|b| format!("{b:02x}")).collect();
+        }
+    }
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{t:x}{:x}", std::process::id())
+}
+fn print_help() {
+    println!(
+        "harness {} — Free Agent Harness (binary)\n\
+         \n\
+         Dùng nhanh:\n\
+           harness                          mở app/web UI (mặc định 127.0.0.1:8787)\n\
+           harness --web                    mở web UI\n\
+           harness --web:8888               mở web UI ở cổng 8888\n\
+           harness --web:8888 mypass        mở web UI ở cổng 8888, mật khẩu cố định\n\
+           harness --web:8888:mypass        (cách viết gọn tương đương)\n\
+         \n\
+         Lệnh:\n\
+           harness serve|web [cờ]           mở web UI / API server\n\
+           harness run \"prompt\" [cờ]      chạy agent (CLI)\n\
+           harness models                   liệt kê provider/model free\n\
+           harness health [--json] [--reset]\n\
+           harness memory [từ khoá] [cờ]     xem/tìm/ghi/xoá trí nhớ L1–L3\n\
+           harness doctor [-C DIR]          kiểm tra workspace + toolchain\n\
+           harness update [--version vX]    cập nhật binary từ GitHub Releases\n\
+           harness core [--json]             tự kiểm tra compute core (Rust)\n\
+         \n\
+         Cờ serve/web:\n\
+           -C, --workdir DIR   workspace mặc định\n\
+           --host H            host bind (mặc định 127.0.0.1)\n\
+           --port P            cổng (mặc định 8787)\n\
+           --secret S          mật khẩu cố định (mặc định: tự sinh)\n\
+           --no-auth           tắt xác thực (chỉ nên dùng local)\n\
+           --root DIR          chỉ cho tạo phiên trong DIR\n\
+         \n\
+         Biến môi trường: HARNESS_HOME, HARNESS_HEALTH, HARNESS_PROVIDER,\n\
+         HARNESS_MODEL, HARNESS_BASE_URL, HARNESS_ALLOW_PAID=1, HARNESS_SHELL=0,\n\
+         HARNESS_HTTP=tcp|curl, HARNESS_CURL, HARNESS_SERVE_SECRET, OPENROUTER_API_KEY.",
+        env!("CARGO_PKG_VERSION")
+    );
+}

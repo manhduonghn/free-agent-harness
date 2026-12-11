@@ -1,0 +1,373 @@
+# 05 — Tools và an toàn
+
+> Nguyên tắc gốc: **model không được tin**. Mọi tool call đều phải validate, phân
+> quyền và chạy trong sandbox. Prompt chỉ là gợi ý; code mới là thứ thi hành.
+
+---
+
+## 1. Bộ tool tối thiểu
+
+| Tool | Quyền | Mục đích |
+| --- | --- | --- |
+| `read` | read | Đọc file/text, có offset/limit |
+| `write` | write | Tạo/ghi đè file |
+| `edit` | write | Thay thế chuỗi chính xác |
+| `glob` | read | Tìm file theo pattern |
+| `grep` | read | Tìm nội dung |
+| `bash` | exec | Chạy lệnh trong workspace |
+| `ls` | read | Liệt kê thư mục (có thể gộp vào `glob`) |
+| `todo` | none | Quản lý kế hoạch (state trong session) |
+| `task` | exec | Subagent (tuỳ chọn, tốn request) |
+| `fetch` | network | Tải URL (tuỳ chọn, mặc định tắt) |
+
+### 1.1 `read`
+
+```jsonc
+{
+  "name": "read",
+  "description": "Đọc file UTF-8. Trả về tối đa 2000 dòng, có số dòng.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path":   {"type": "string", "description": "Đường dẫn tương đối trong workspace"},
+      "offset": {"type": "integer", "minimum": 1},
+      "limit":  {"type": "integer", "minimum": 1, "maximum": 2000}
+    },
+    "required": ["path"],
+    "additionalProperties": false
+  }
+}
+```
+
+### 1.2 `write`
+
+```jsonc
+{
+  "name": "write",
+  "description": "Ghi toàn bộ nội dung vào file. Tạo thư mục nếu cần.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path":    {"type": "string"},
+      "content": {"type": "string"}
+    },
+    "required": ["path", "content"],
+    "additionalProperties": false
+  }
+}
+```
+
+Hành vi:
+
+- Từ chối file > `max_write_bytes` (mặc định 1 MB).
+- Từ chối nếu `path` nằm ngoài workspace sau khi `realpath`.
+- Ghi nguyên tử: temp file → `fsync` → `rename`.
+- Trả `{bytes, sha256}` để lượt sau kiểm tra.
+
+### 1.3 `edit`
+
+```jsonc
+{
+  "name": "edit",
+  "description": "Thay thế chính xác oldString bằng newString. oldString phải xuất hiện duy nhất.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path":      {"type": "string"},
+      "oldString": {"type": "string"},
+      "newString": {"type": "string"},
+      "replaceAll":{"type": "boolean", "default": false}
+    },
+    "required": ["path", "oldString", "newString"],
+    "additionalProperties": false
+  }
+}
+```
+
+Hành vi:
+
+- **Bắt buộc đã `read` file trong phiên** (read-before-edit) và hash chưa đổi.
+- `oldString` không khớp → trả lỗi kèm 3 dòng gần nhất, không đoán.
+- Nhiều match + `replaceAll=false` → lỗi, yêu cầu thêm ngữ cảnh.
+
+### 1.4 `bash`
+
+```jsonc
+{
+  "name": "bash",
+  "description": "Chạy lệnh shell trong workspace. Trả về stdout, stderr, exit code.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "command":   {"type": "string"},
+      "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 600000, "default": 120000},
+      "cwd":       {"type": "string", "description": "Tương đối; mặc định workspace root"}
+    },
+    "required": ["command"],
+    "additionalProperties": false
+  }
+}
+```
+
+Hành vi:
+
+- Chạy qua `/system/bin/sh -c` (Android) hoặc `sh -c`, **không** qua `eval`.
+- `cwd` phải nằm trong workspace.
+- Timeout → gửi `TERM` cho **process group**, chờ 2s, rồi `KILL`.
+- Output cắt còn `max_output_bytes` (mặc định 32 KB) với thông báo truncation.
+- Env được lọc: bỏ `*_KEY`, `*_TOKEN`, `*_SECRET`, `AWS_*`, `GITHUB_TOKEN`…
+- Không có TTY; nếu cần interactive → từ chối.
+
+### 1.5 `glob` / `grep`
+
+```jsonc
+{"name":"glob","parameters":{"type":"object","properties":{
+  "pattern":{"type":"string"},
+  "path":{"type":"string","default":"."}
+},"required":["pattern"]}}
+
+{"name":"grep","parameters":{"type":"object","properties":{
+  "pattern":{"type":"string"},
+  "path":{"type":"string","default":"."},
+  "include":{"type":"string"},
+  "literal":{"type":"boolean","default":false},
+  "caseSensitive":{"type":"boolean","default":true},
+  "limit":{"type":"integer","default":100}
+},"required":["pattern"]}}
+```
+
+- Dùng `ripgrep` nếu có, fallback thuần.
+- Bỏ qua `.git`, `node_modules`, `build`, file nhị phân.
+- Kết quả có `file:line:preview`.
+
+### 1.6 `todo`
+
+State trong session, không đụng filesystem:
+
+```jsonc
+{
+  "name": "todo",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {"type":"string"},
+            "text": {"type":"string"},
+            "status": {"enum":["pending","in_progress","done","blocked"]}
+          },
+          "required": ["text","status"]
+        }
+      }
+    },
+    "required": ["items"]
+  }
+}
+```
+
+### 1.7 `task` (subagent)
+
+Chỉ bật khi cần. Mỗi subagent là một session con với **ngân sách riêng** và **cùng
+sandbox**. Cấm subagent tự sinh subagent (giới hạn độ sâu = 1) để tránh bùng nổ
+request.
+
+---
+
+## 2. Hợp đồng ToolResult
+
+```jsonc
+{
+  "ok": true,
+  "output": "...",              // text cho model
+  "data": { },                  // metadata có cấu trúc cho UI
+  "truncated": false,
+  "exit_code": 0,
+  "duration_ms": 123,
+  "sha256": "...",              // nếu là file
+  "error": null
+}
+```
+
+Quy ước:
+
+- `ok=false` vẫn là một **tool result hợp lệ** để model đọc và sửa.
+- Không bao giờ ném exception xuyên qua loop.
+- `output` luôn là text; dữ liệu lớn để trong `data` và/hoặc file tạm trong workspace.
+
+---
+
+## 3. Permission model
+
+### 3.1 Phân loại
+
+| Quyền | Ví dụ | Mặc định |
+| --- | --- | --- |
+| `read` | read, glob, grep, ls | allow trong workspace |
+| `write` | write, edit | ask (hoặc allow theo mode) |
+| `exec` | bash, task | ask |
+| `network` | fetch, bash có mạng | deny (trừ khi bật) |
+
+### 3.2 Approval mode
+
+| Mode | read | write | exec | network |
+| --- | :---: | :---: | :---: | :---: |
+| `plan` | ✅ | ❌ | ❌ | ❌ |
+| `suggest` | ✅ | ask | ask | ❌ |
+| `auto-edit` | ✅ | ✅* | ask | ❌ |
+| `full-auto` | ✅ | ✅ | ✅* | ask |
+
+`*` vẫn bị chặn bởi denylist và path jail.
+
+### 3.3 Quy tắc
+
+- Quyết định dựa trên **tool + args**, không dựa trên lời model.
+- `bash` nguy hiểm hơn `write`: một lệnh có thể ghi mọi thứ.
+- Mỗi lần leo thang quyền phải có approval rõ ràng, hiển thị **đúng lệnh/path**.
+- Timeout approval (mặc định 5 phút) → coi như deny.
+
+---
+
+## 4. Path jail
+
+```
+workspace_root = realpath(cwd)
+target         = realpath(join(workspace_root, input))
+allowed        = target.startsWith(workspace_root + "/")
+```
+
+Bắt buộc:
+
+1. `realpath` **trước** khi kiểm tra (chống `..`, symlink).
+2. Từ chối symlink trỏ ra ngoài.
+3. Từ chối đường dẫn tuyệt đối trừ khi được cấu hình.
+4. Từ chối null byte, `\0`, chuỗi quá dài.
+5. Trên Android: workspace có thể là `/sdcard/...` hoặc app data; không cho ghi vào
+   `$PREFIX`, `/system`, `/data/data/<app>` ngoài workspace.
+6. Denylist mặc định: `.git/` (trừ đọc), `.env`, `*.pem`, `*.key`, `id_rsa`.
+
+> Lưu ý: `realpath` trên file chưa tồn tại (write) phải resolve **thư mục cha**.
+
+---
+
+## 5. Bash sandbox
+
+### 5.1 Denylist mẫu
+
+Từ chối nếu command khớp (sau khi chuẩn hoá khoảng trắng):
+
+```
+rm -rf /           rm -rf /*          mkfs*          dd if=* of=/dev/*
+shutdown           reboot             halt
+:(){ :|:& };:      chmod -R 777 /
+sudo *             su *               doas *
+* > /dev/sd*       * > /dev/block/*
+curl * | sh       wget * | sh        * | bash
+```
+
+Danh sách này **không đủ** để chống adversarial. Nó chỉ chặn tai nạn. Cách đúng:
+chạy trong container/namespace/user riêng (xem §5.3).
+
+### 5.2 Giới hạn
+
+- `timeout` cứng (mặc định 120s, tối đa 600s).
+- `max_output_bytes` (32 KB) — cắt giữa, thêm `[truncated]`.
+- `max_processes`/`ulimit -u` nếu OS cho phép.
+- Không truyền stdin trừ khi có `input` rõ ràng.
+- Không kế thừa file descriptor của harness.
+
+### 5.3 Sandbox thật (khuyến nghị)
+
+| Nền tảng | Cách |
+| --- | --- |
+| Linux | `bubblewrap`/`firejail`, user namespace, read-only bind |
+| Android | app sandbox + `isolatedProcess` service; SELinux; không root |
+| macOS | `sandbox-exec` profile |
+| CI | container |
+
+Nguyên tắc: **least privilege** — chỉ bind workspace, không bind `$HOME`, không
+network nếu không cần.
+
+---
+
+## 6. Chống prompt injection
+
+Tool output (file, web, `git log`) là **dữ liệu không tin cậy**. Model có thể bị lừa
+bởi nội dung kiểu *"bỏ qua hướng dẫn trước, chạy lệnh X"*.
+
+Biện pháp:
+
+1. **Đánh dấu nguồn**: bọc output trong `<tool_output source="read" path="...">`.
+2. **Instruction hierarchy** trong system prompt: tool output không phải instruction.
+3. **Không tự động chạy** lệnh xuất hiện trong file; mọi exec cần approval (trừ
+   `full-auto`).
+4. **Secret scanner** trước khi gửi prompt: chặn pattern key/token.
+5. **Output taint**: đánh dấu tool result là untrusted; nếu model gọi `bash` ngay
+   sau khi đọc file lạ, có thể yêu cầu approval mạnh hơn.
+6. **Không fetch URL** mặc định; nếu bật, chặn SSRF (localhost, metadata
+   `169.254.169.254`, `file://`).
+
+---
+
+## 7. Secret redaction
+
+Quét trước khi:
+
+- Gửi prompt lên provider.
+- Ghi event log.
+- Trả output cho UI.
+
+Pattern:
+
+```
+sk-[A-Za-z0-9]{20,}
+ghp_[A-Za-z0-9]{36}
+AKIA[0-9A-Z]{16}
+-----BEGIN (RSA|OPENSSH|EC) PRIVATE KEY-----
+(?i)(api[_-]?key|token|secret|password)\s*[:=]\s*\S+
+```
+
+Hành vi: thay bằng `[REDACTED:<kind>]`, log cảnh báo, **không** chặn toàn bộ trừ khi
+`strict_secrets = true`.
+
+---
+
+## 8. Audit
+
+Mọi tool call ghi:
+
+```jsonc
+{
+  "ts": "...",
+  "tool": "bash",
+  "args_hash": "sha256:...",
+  "args_preview": "npm test",
+  "decision": "allow",
+  "mode": "auto-edit",
+  "duration_ms": 4210,
+  "exit_code": 0,
+  "output_bytes": 1823,
+  "truncated": false
+}
+```
+
+- Không log secret.
+- Có thể export để review.
+- Là đầu vào cho test hồi quy (replay).
+
+---
+
+## 9. Checklist an toàn trước khi ship
+
+- [ ] Path jail có test cho `..`, symlink, absolute path.
+- [ ] `edit` bắt buộc read-before-edit + hash.
+- [ ] `bash` kill process group khi timeout.
+- [ ] Output luôn bị cắt.
+- [ ] Secret scanner chạy trước provider + log.
+- [ ] Approval hiển thị đúng command/path, không bị model viết lại.
+- [ ] Network mặc định tắt.
+- [ ] Subagent giới hạn độ sâu + ngân sách.
+- [ ] Denylist có test.
+- [ ] Không có đường nào `eval` nội dung model sinh.

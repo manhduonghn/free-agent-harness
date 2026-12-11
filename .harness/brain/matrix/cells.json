@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "cells": [
+    {
+      "id": "cell-2026-12-09-001",
+      "created_at": "2026-12-09",
+      "problem": "Người dùng báo harness 'thiếu' khả năng đọc/ghi/tìm kiếm/chạy shell và thiếu ghi nhớ/phản biện/tự phát triển.",
+      "hypothesis": "Thực tế repo đã có tool và tài liệu quy trình (docs/12, harness), nhưng thiếu lớp 'bộ não bằng file' để ghi nhớ và thực thi phản biện/tự cải tiến có kiểm soát.",
+      "action": "Tạo .harness/brain/* (memory, protocols, playbooks, matrix) và cập nhật AGENTS.md để bắt buộc ghi nhớ/phản biện khi cần.",
+      "evidence": [
+        "README/docs mô tả có read/write/edit/glob/grep/shell và cơ chế làm việc (docs/12).",
+        "Đã tạo: AGENTS.md, .harness/brain/README.md, memory/decisions.md, memory/learnings.md, protocols/critique.md, playbooks/self-improvement.md, matrix/cells.json."
+      ],
+      "outcome": "Đã có khung lưu trữ và quy trình; cần vận hành liên tục (ghi sau mỗi quyết định quan trọng) để phát huy."
+    },
+    {
+      "id": "cell-2026-12-10-001",
+      "created_at": "2026-12-10",
+      "problem": "Cắt lịch sử thô theo ngân sách ký tự làm mất mục tiêu, quyết định, TODO và lỗi chưa xử lý khi phiên dài.",
+      "hypothesis": "Trí nhớ nhiều tầng L0–L3 + SQLite + compaction theo ngưỡng 65–75% sẽ giữ được cấu trúc quan trọng và giảm token gửi model.",
+      "action": "Thêm harness/memory.py, build_context trong harness/context.py, cấu hình [memory], CLI memory, test và docs.",
+      "evidence": [
+        "92 test  pass, gồm 12 test memory/compaction và 10 test verification.",
+        "Test xác nhận yêu cầu hiện tại được giữ, L2 summary chỉ có một bản ghi/phiên, lỗi tự resolved khi chạy lại thành công.",
+        "Ước lượng token sau compaction nằm trong budget_tokens."
+      ],
+      "outcome": "Backend  đã dùng memory L0–L3; Rust chưa port nên cần ghi rõ giới hạn khi phát hành binary."
+    },
+    {
+      "id": "cell-2026-12-10-002",
+      "created_at": "2026-12-10",
+      "problem": "Quy trình 6 bước phụ thuộc model tự nhớ kiểm chứng; agent có thể kết luận khi chưa chạy test, lặp tool, hoặc tạo regression.",
+      "hypothesis": "Một engine theo dõi bằng chứng thực tế trong lượt (file sửa, test chạy, diff đọc, tool lặp, bước không tiến triển) sẽ chặn kết luận sớm mà không cần gọi thêm model.",
+      "action": "Thêm harness/verify.py, cấu hình [verify], tích hợp agent/session, test verification và cập nhật docs.",
+      "evidence": [
+        "10 test verification mới; toàn bộ 92 test  pass.",
+        "verify.auto_test tự chạy test ở full-auto; verify.directive chuyển thành message user.",
+        "Khi hết max_repair_rounds, TurnResult.verified=false và câu trả lời có [chưa kiểm chứng]."
+      ],
+      "outcome": "Backend  có Execution Verification Engine; Rust chưa port. Diff review dựa trên git hoặc đọc lại file, chưa phân tích AST."
+    },
+    {
+      "id": "cell-2026-12-10-003",
+      "created_at": "2026-12-10",
+      "problem": "Backend Rust bỏ qua event verify.* nên binary production vẫn có thể kết luận khi chưa test/đọc diff.",
+      "hypothesis": "Port verify.rs + exit_code + repair loop sang Rust sẽ cho hành vi tương đương  mà không thêm dependency.",
+      "action": "Thêm verify.rs, sửa tools.rs/agent.rs/session.rs/main.rs/serve.rs, thêm verified vào UI web, test và docs.",
+      "evidence": [
+        "cargo test --workspace: 63 test harness-host pass (+2 bench core).",
+        "Test agent xác nhận auto verify chạy ở full-auto và gắn [chưa kiểm chứng] sau max_repair_rounds.",
+        "Session test xác nhận verify.directive thành message user và idle row có verified=false."
+      ],
+      "outcome": "Rust host có Execution Verification Engine tương đương ; cấu hình qua HARNESS_VERIFY_*, chưa đọc TOML và chưa có memory L1–L3."
+    },
+    {
+      "id": "cell-2026-12-10-004",
+      "created_at": "2026-12-10",
+      "problem": "Sau commit aad5d6c, Rust host vẫn thiếu parser TOML, memory L1–L3, kiểm tra diff theo file và CLI memory; README/docs còn ghi giới hạn cũ.",
+      "hypothesis": "Một parser TOML tối giản + memory JSON + diff review theo file sẽ thu hẹp khoảng cách ↔Rust mà không thêm dependency ngoài.",
+      "action": "Thêm toml_lite.rs, memory.rs, CLI memory, đọc [agent]/[context]/[permissions]/[verify]/[memory], siết diff review và cập nhật README/docs/config.",
+      "evidence": [
+        "cargo test --workspace: 72 test harness-host pass (+2 bench core), không warning.",
+        "CLI memory đã chạy thật: add/list/search/stats/show/by-key/forget trên memory.json.",
+        "Diff review chỉ tính file có trong nội dung diff hoặc read lại; --stat/--name-only không đủ.",
+        "Auto test vẫn chỉ chạy ở full-auto để không vượt quyền auto-edit/suggest."
+      ],
+      "outcome": "Rust đọc config/harness.toml, có memory L1–L3 lưu JSON và CLI memory; providers.toml và compaction bằng model vẫn là giới hạn còn lại."
+    }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/free-agent-harness/tool.schema.json",
+  "title": "ToolCallEnvelope",
+  "type": "object",
+  "required": ["id", "name", "arguments"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ID do provider sinh hoặc harness tự sinh nếu thiếu."
+    },
+    "name": {
+      "type": "string",
+      "enum": ["read", "write", "edit", "bash", "glob", "grep", "ls", "todo", "task"]
+    },
+    "arguments": {
+      "type": "object",
+      "description": "Tham số theo schema riêng của từng tool."
+    },
+    "repaired": {
+      "type": "boolean",
+      "default": false,
+      "description": "True nếu harness đã sửa JSON/tham số trước khi chạy."
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ToolResult": {
+      "type": "object",
+      "required": ["ok", "output"],
+      "properties": {
+        "ok": {"type": "boolean"},
+        "output": {"type": "string"},
+        "data": {"type": "object"},
+        "truncated": {"type": "boolean", "default": false},
+        "exit_code": {"type": "integer"},
+        "duration_ms": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "error": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  rust:
+    name: Rust host (test + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Unit test
+        run: cargo test --manifest-path rust/Cargo.toml --workspace
+      - name: Build host binary
+        run: cargo build --release --manifest-path rust/Cargo.toml --bin harness-host
+      - name: Core self-test
+        run: ./rust/target/release/harness-host core --json
+
+  web:
+    name: Web UI (syntax + build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check (plain JS, no build)
+        run: node --check web/app.js
+      - name: No external imports in web UI
+        run: |
+          if grep -nE '^\s*import\b|^\s*export\b|from\s+["'"'"']https?://' web/app.js; then
+            echo "web/app.js phải là JS thuần, không import/build" >&2
+            exit 1
+          fi
+      - name: Build UI into harness-host
+        run: cargo build --release --manifest-path rust/Cargo.toml --bin harness-host
+
+  android-arm64:
+    name: Android arm64 (build harness-host)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Build harness-host for Android arm64
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            ndk="$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            echo "Không tìm thấy Android NDK trong runner" >&2
+            exit 1
+          fi
+          toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64"
+          clang="$toolchain/bin/aarch64-linux-android24-clang"
+          if [ ! -x "$clang" ]; then
+            echo "Không tìm thấy $clang" >&2
+            exit 1
+          fi
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+          export CC_aarch64_linux_android="$clang"
+          export AR_aarch64_linux_android="$toolchain/bin/llvm-ar"
+          cargo build --release --manifest-path rust/Cargo.toml --bin harness-host \
+            --target aarch64-linux-android
+          ls -lh rust/target/aarch64-linux-android/release/harness-host
+          file rust/target/aarch64-linux-android/release/harness-host
+
+  installer:
+    name: Installer (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: bash -n install.sh
+      - name: Install from latest release
+        shell: bash
+        run: |
+          bash install.sh --no-start --dir "$RUNNER_TEMP/fh-bin"
+          "$RUNNER_TEMP/fh-bin/harness" --version
+          "$RUNNER_TEMP/fh-bin/harness-host" --version

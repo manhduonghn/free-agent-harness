@@ -1,0 +1,10 @@
+[package]
+name = "harness-host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "harness-host"
+path = "src/main.rs"
+

@@ -1,0 +1,48 @@
+# Rust harness-host
+
+Host production nằm trong thư mục này.
+
+> Đã có: provider OpenAI-compatible (JSON + SSE), vòng lặp agent với tool
+> `read/write/edit/bash/glob/ls/grep/todo/question`, router free + health,
+> session JSONL, web UI nhúng trong binary, memory L1-L3, verify engine, và
+> compute core Rust (cosine top-k + softmax) tích hợp trong binary.
+
+## Build
+
+```bash
+cd rust
+cargo test --workspace
+cargo build --release -p harness-host
+./target/release/harness-host models
+./target/release/harness-host health --json
+./target/release/harness-host memory "verify" --layer L3
+./target/release/harness-host core --json
+./target/release/harness-host run "đọc README rồi tóm tắt 5 gạch đầu dòng"
+./target/release/harness-host serve --port 8787 -C /duong/dan/repo
+```
+
+Gọi provider HTTPS cần binary `curl` trong PATH. Muốn dùng model server nội bộ
+`http://`: `HARNESS_HTTP=tcp` và `HARNESS_BASE_URL=http://127.0.0.1:PORT/v1`.
+
+## Lệnh
+
+- `harness run "..."` — agent loop thật.
+- `harness serve [--port 8787] [-C dir] [--secret PASS|--no-auth]` — web UI + API.
+- `harness models` — in provider/model free.
+- `harness health [--json] [--reset]` — xem/reset health.
+- `harness memory ...` — quản lý bộ nhớ L1-L3.
+- `harness doctor` — kiểm tra môi trường.
+- `harness core [--json]` — tự kiểm tra compute core Rust (in-process).
+
+## Cấu hình
+
+- `config/providers.toml` — danh sách provider/model.
+- `config/harness.toml` — agent/context/permissions/verify/memory.
+- Env: `HARNESS_API_KEY`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_MAX_STEPS`,
+  `HARNESS_HEALTH`, `HARNESS_ALLOW_PAID`, `HARNESS_SHELL`, `HARNESS_MEMORY`,
+  `HARNESS_VERIFY*`.
+
+## Ghi chú
+
+- Single binary (`harness-host`/`harness`), không cần thư viện compute riêng.
+- Android/Termux build dùng NDK clang (xem CI).

@@ -1,0 +1,116 @@
+# Cấu hình hành vi harness.
+
+[agent]
+max_steps               = 40
+max_wall_time_s         = 1800
+max_requests_per_turn   = 60
+max_tokens_per_turn     = 500000
+max_parallel_tools      = 1        # ghi file tuần tự để tránh xung đột
+stream                  = true     # in token khi model sinh; tắt bằng --no-stream
+
+[context]
+compact_at              = 0.75     # 65–75% ngân sách input thì nén lịch sử
+keep_recent_messages    = 8
+max_tool_output_bytes   = 32768
+estimate_chars_per_token = 3.5
+safety_margin           = 0.05
+
+[memory]
+enabled              = true
+# Để trống = $HARNESS_HOME/memory.json
+path                 = ""
+max_context_tokens   = 1600       # ngân sách chèn L0–L3 vào system prompt
+prune_after_days     = 30         # mục cũ không phải goal/decision/rule → stale
+
+[verify]
+enabled              = true
+auto_run_tests       = true       # full-auto: tự chạy test sau khi sửa, trước khi kết thúc
+require_diff_review  = true       # phải đọc git diff (hoặc file đã sửa) trước khi kết luận
+max_repair_rounds    = 2          # số lần nhắc model kiểm chứng/sửa trước khi báo chưa xác nhận
+repeat_tool_warn     = 3          # cùng tool + cùng tham số lặp 3 lần → nhắc
+repeat_tool_stop     = 5          # lặp 5 lần → dừng lượt
+no_progress_warn     = 3          # 3 bước không tiến triển → nhắc
+no_progress_stop     = 5          # 5 bước không tiến triển → dừng lượt
+auto_test_timeout_ms = 300000
+
+[permissions]
+# plan | suggest | auto-edit | full-auto
+mode                    = "suggest"
+approval_timeout_s      = 300
+
+[tools.read]
+enabled = true
+max_lines = 2000
+
+[tools.write]
+enabled = true
+max_bytes = 1048576
+
+[tools.edit]
+enabled = true
+require_read_before_edit = true
+
+[tools.glob]
+enabled = true
+max_results = 200
+
+[tools.grep]
+enabled = true
+max_results = 100
+
+[tools.bash]
+enabled            = true
+timeout_ms         = 120000
+max_timeout_ms     = 600000
+max_output_bytes   = 32768
+network            = false
+# Lệnh bị từ chối tuyệt đối (khớp sau khi chuẩn hoá khoảng trắng).
+deny = [
+  "rm -rf /",
+  "rm -rf /*",
+  "mkfs",
+  "dd if=",
+  "shutdown",
+  "reboot",
+  "halt",
+  "sudo",
+  "su ",
+  "chmod -R 777 /",
+]
+
+[tools.task]
+enabled          = false          # tốn request; bật khi cần subagent
+max_depth        = 1
+max_steps        = 15
+
+[tools.fetch]
+enabled          = false
+max_bytes        = 32768
+allow_private    = false          # chặn SSRF vào localhost/metadata
+
+[sandbox]
+workspace        = "."
+follow_symlinks  = false
+deny_paths = [
+  ".git/",
+  ".env",
+  "*.pem",
+  "*.key",
+  "id_rsa",
+]
+
+[secrets]
+# fail = chặn gửi prompt; redact = thay thế rồi vẫn gửi
+mode = "redact"
+patterns = [
+  "sk-[A-Za-z0-9]{20,}",
+  "ghp_[A-Za-z0-9]{36}",
+  "AKIA[0-9A-Z]{16}",
+  "-----BEGIN (RSA|OPENSSH|EC) PRIVATE KEY-----",
+  "(?i)(api[_-]?key|token|secret|password)\\s*[:=]\\s*\\S+",
+]
+
+[logging]
+level           = "info"
+redact_secrets  = true
+keep_blobs      = true

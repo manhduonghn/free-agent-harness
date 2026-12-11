@@ -1,0 +1,224 @@
+# Catalog provider/model cho Free Agent Harness.
+# Ảnh chụp 2026-12-09 (Kilo: 476 model; OpenRouter: 13 model giá 0).
+# Luôn kiểm tra lại GET /models trước khi tin danh sách này.
+
+[defaults]
+route             = "coding-free"
+free_only         = true          # không bao giờ tự rơi sang model trả phí
+max_retries       = 2
+attempt_timeout_ms   = 45000      # reasoning model có thể nghĩ lâu; fallback khi lỗi cứng
+request_timeout_ms   = 120000
+stream_idle_timeout_ms = 60000
+
+# ---------------------------------------------------------------------------
+# Kilo AI Gateway — keyless với model :free, ~200 request/giờ/IP
+# ---------------------------------------------------------------------------
+[[providers]]
+id       = "kilo"
+kind     = "openai"
+base_url = "https://ai-gateway.kilo.ai/api/v1"
+auth     = "none"
+rate_limit = { requests = 200, per = "hour", scope = "ip", burst = 5 }
+train_on_prompts = true
+
+[[providers.models]]
+id         = "nvidia/nemotron-3-ultra-550b-a55b:free"
+context    = 1000000
+max_output = 65536
+tools      = true
+quality    = 5
+
+[[providers.models]]
+id         = "nvidia/nemotron-3.5-lightning:free"
+context    = 1000000
+max_output = 65536
+tools      = true
+quality    = 4
+
+[[providers.models]]
+id         = "recursive/flint-v1.1:free"
+context    = 262144
+max_output = 235929
+tools      = true
+quality    = 4
+
+[[providers.models]]
+id         = "meta/muse-ember-1.1:free"
+context    = 1048576
+max_output = 524288
+tools      = true
+vision     = true
+quality    = 4
+
+[[providers.models]]
+id         = "nvidia/nemotron-3.5-super-vl:free"
+context    = 1000000
+max_output = 131072
+tools      = true
+vision     = true
+quality    = 4
+
+[[providers.models]]
+id         = "particle-ai/particle-1:free"
+context    = 1048576
+max_output = 943718
+tools      = true
+quality    = 5
+quirks     = ["upstream-429-common"]
+
+[[providers.models]]
+id         = "google/gemma-4-31b-it:free"
+context    = 262144
+max_output = 32768
+tools      = true
+vision     = true
+quality    = 3
+
+[[providers.models]]
+id         = "google/gemma-4-26b-a4b-it:free"
+context    = 262144
+max_output = 32768
+tools      = true
+quality    = 3
+
+[[providers.models]]
+id         = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+context    = 256000
+max_output = 65536
+tools      = true
+quality    = 3
+
+[[providers.models]]
+id         = "kilo-auto/free"
+context    = 256000
+max_output = 32768
+tools      = true
+quality    = 3
+quirks     = ["may-rotate-model", "slow-first-token"]
+
+# ---------------------------------------------------------------------------
+# OpenRouter — cần Bearer key; free 20 req/phút, 50/ngày (1000/ngày nếu đã nạp $10)
+# Danh sách free trùng upstream với Kilo.
+# ---------------------------------------------------------------------------
+[[providers]]
+id       = "openrouter"
+kind     = "openai"
+base_url = "https://openrouter.ai/api/v1"
+auth     = "bearer"
+api_key_env = "OPENROUTER_API_KEY"
+rate_limit = { requests = 20, per = "minute", scope = "key", daily = 50 }
+train_on_prompts = true
+
+[[providers.models]]
+id         = "nvidia/nemotron-3-ultra-550b-a55b:free"
+context    = 1000000
+max_output = 65536
+tools      = true
+quality    = 5
+
+[[providers.models]]
+id         = "meta/muse-ember-1.1:free"
+context    = 1048576
+max_output = 524288
+tools      = true
+vision     = true
+quality    = 4
+
+[[providers.models]]
+id         = "recursive/flint-v1.1:free"
+context    = 262144
+max_output = 235929
+tools      = true
+quality    = 4
+
+[[providers.models]]
+id         = "particle-ai/particle-1:free"
+context    = 1048576
+max_output = 943718
+tools      = true
+quality    = 5
+
+# ---------------------------------------------------------------------------
+# Token Harbor — host DeepSeek V4.1 Flash free (7 ngày cuốn chiếu)
+# ---------------------------------------------------------------------------
+[[providers]]
+id       = "tokenharbor"
+kind     = "openai"
+base_url = "https://api.tokenharbor.ai/v1"
+auth     = "bearer"
+api_key_env = "TOKENHARBOR_API_KEY"
+rate_limit = { requests = 10, per = "minute", scope = "key" }
+train_on_prompts = true
+
+[[providers.models]]
+id         = "deepseek-v4.1-flash:free"
+context    = 1048576
+max_output = 32768
+tools      = true
+quality    = 5
+
+# ---------------------------------------------------------------------------
+# APInex — host DeepSeek free, hạn mức token/ngày, DeepSeek tính 3x
+# ---------------------------------------------------------------------------
+[[providers]]
+id       = "apinex"
+kind     = "openai"
+base_url = "https://api.apinex.bond/v1"
+auth     = "bearer"
+api_key_env = "APINEX_API_KEY"
+train_on_prompts = true
+
+[[providers.models]]
+id         = "free/deepseek-v4.1-flash"
+context    = 1048576
+max_output = 32768
+tools      = true
+quality    = 5
+
+# ---------------------------------------------------------------------------
+# Openference — DeepSeek V4.1 Flash free đến 2027-01-31, BẮT BUỘC streaming.
+# Harness chưa hỗ trợ streaming nên router bỏ qua provider này.
+# ---------------------------------------------------------------------------
+[[providers]]
+id       = "openference"
+kind     = "openai"
+base_url = "https://api.openference.com/v1"
+auth     = "bearer"
+api_key_env = "OPENFERENCE_API_KEY"
+quirks   = ["streaming-required"]
+train_on_prompts = true
+
+[[providers.models]]
+id         = "DeepSeek-V4.1-Flash-1017-Free"
+context    = 1048576
+max_output = 32768
+tools      = true
+quality    = 5
+
+# ---------------------------------------------------------------------------
+# Route: thứ tự fallback. Chỉ model free.
+# ---------------------------------------------------------------------------
+[[routes]]
+name  = "coding-free"
+needs = { tools = true, min_context = 131072, max_output = 8192 }
+# Thứ tự dựa trên probe 2026-12-09: Nemotron Ultra trả tool call đúng trong ~2s.
+# Particle-1 hay bị 429 upstream nên đặt sau; kilo-auto chậm first-token.
+chain = [
+  { provider = "kilo",       model = "nvidia/nemotron-3-ultra-550b-a55b:free" },
+  { provider = "kilo",       model = "nvidia/nemotron-3.5-lightning:free" },
+  { provider = "kilo",       model = "recursive/flint-v1.1:free" },
+  { provider = "kilo",       model = "meta/muse-ember-1.1:free" },
+  { provider = "kilo",       model = "nvidia/nemotron-3.5-super-vl:free" },
+  { provider = "openrouter", model = "nvidia/nemotron-3-ultra-550b-a55b:free" },
+  { provider = "kilo",       model = "particle-ai/particle-1:free" },
+  { provider = "tokenharbor",model = "deepseek-v4.1-flash:free" },
+  { provider = "kilo",       model = "kilo-auto/free" },
+]
+
+[[routes]]
+name  = "tool-router"
+needs = { tools = true, min_context = 32768 }
+chain = [
+  { provider = "kilo", model = "scaledown/toolcall:free" },
+  { provider = "kilo", model = "liquid/lfm-3-1.7b:free" },
+]

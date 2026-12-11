@@ -1,0 +1,102 @@
+# Free Agent Harness
+
+Nghiên cứu và kiến trúc cho một **AI agent harness độc lập với model**, chạy được trên
+các model miễn phí (Kilo AI Gateway, OpenRouter `:free`, các host DeepSeek free) và cung
+cấp API ổn định để viết chat app native trong môi trường Android/Termux.
+
+> **Trạng thái:** harness chạy bằng **binary Rust** (`harness` / `harness-host`) — vòng lặp agent,
+> tool calling, **streaming SSE**, fallback provider free, session replay, **health/rate
+> limit**, **trí nhớ nhiều tầng L1–L3 + compaction theo ngân sách token**,
+> **Execution Verification Engine** (chặn kết luận khi chưa test/đọc diff, phát hiện
+> lặp tool, không tiến triển, regression),
+> và **`harness serve` với API native cho chat app**. Có `run`/`serve`/`models`/`health`/`memory`/`doctor`,
+> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/glob/ls/grep/todo),
+> router + health dùng chung file, session JSONL dùng chung, và
+> **UI web JS thuần** (`web/index.html` + `web/app.js`, không cần Node/build) nhúng trong binary.
+> Mục tiêu tiếp theo, xem [`docs/10-web-ui.md`](docs/10-web-ui.md).
+>
+> **Dữ liệu provider** được kiểm chứng trực tiếp từ API catalog ngày **2026-12-09**.
+> Danh sách model free thay đổi rất nhanh; luôn đọc lại `/models` trước khi build.
+>
+> **Build:** Rust host build + test trên CI (Linux/Windows/Android arm64).
+
+---
+
+## TL;DR
+
+1. **Khả thi.** Các model free hiện tại (Nemotron 3 Ultra, Nemotron 3.5 Lightning,
+   Flint 1.1, Muse Ember, Particle-1, Gemma 4, DeepSeek V4.1 Flash qua host free) đều
+   hỗ trợ **tool calling** và context 256K–1M, đủ để chạy một coding agent. Probe thực tế
+   ngày 2026-12-09: Nemotron 3 Ultra free trả tool call đúng trong **~2s**; prototype
+   đọc–sửa–chạy test xong trong **14s / 4 request**.
+2. **Nút cổ chai là rate limit, không phải chất lượng model.** Kilo cho ~200
+   request/giờ/IP; OpenRouter free chỉ 50 request/ngày (1.000/ngày nếu từng nạp $10).
+   Một task vài chục tool call sẽ đốt hết hạn mức rất nhanh.
+3. **Phải có lớp tương thích.** Không phải model free nào cũng trả tool call đúng
+   chuẩn; cần validate JSON Schema, repair, và fallback giữa các provider.
+4. **Không gửi dữ liệu mật.** Hầu hết free tier ghi rõ prompt có thể bị log/dùng để
+   huấn luyện. Coi mọi free provider là "không tin cậy".
+5. **Kiến trúc:** **Rust** (single binary) cho host + compute core (cosine top-k/softmax) và web UI.
+   Xem [`adr/0001-ngon-ngu.md`](adr/0001-ngon-ngu.md).
+
+---
+
+## Chạy thử ngay
+
+### Một lệnh (binary duy nhất)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
+```
+
+Script tải binary mới nhất từ Releases, kiểm tra SHA256, cài lệnh `harness` vào
+`$PREFIX/bin` (Termux) hoặc `~/.local/bin` (Linux), rồi mở web UI tại thư mục hiện tại.
+Mở dòng `link` in ra (dạng `http://127.0.0.1:8787/?token=...`) là vào thẳng UI (không bị trình duyệt hỏi mật khẩu).
+
+Gói release gồm binary `harness-host` (single binary).
+
+CLI:
+
+```bash
+harness                        # mở web UI (mặc định 127.0.0.1:8787)
+harness --web                  # mở web UI
+harness --web:8888             # chọn cổng
+harness --web:8888 mypass      # chọn cổng + mật khẩu cố định
+harness serve -C /path/repo --port 8787 --secret mypass
+harness run "sửa bug ..."      # chạy agent qua CLI
+harness models                 # liệt kê model free
+harness doctor
+harness update                 # cập nhật binary mới nhất
+```
+
+Chỉ cài, không chạy server:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash -s -- --no-start
+```
+
+Chọn workspace / bản cụ thể:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
+  | bash -s -- --workspace /duong/dan/repo
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
+  | bash -s -- --version v0.1.0
+```
+
+Link có token nên chỉ dùng cho loopback (đừng chia sẻ). Windows tải `.zip` từ Releases.
+
+### Từ source
+
+```bash
+git clone https://github.com/manhduonghn/free-agent-harness.git
+cd free-agent-harness
+cargo build --release --manifest-path rust/Cargo.toml --bin harness-host
+./rust/target/release/harness-host --web -C "$PWD"
+# hoặc
+bash start.sh
+```
+
+`start.sh` / `bin/harness` chỉ gọi binary (không cần runtime ngoài).
+
+

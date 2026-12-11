@@ -1,0 +1,41 @@
+# Build
+/target/
+/build/
+/dist/
+rust/target/
+rust/mojo-core/build/
+*.so
+*.dylib
+*.exe
+
+# Mojo
+.mojo/
+*.mojopkg
+
+
+# Node / web build tooling
+node_modules/
+web/node_modules/
+
+# Runtime data
+/sessions/
+*.jsonl
+*.sqlite
+*.sqlite3
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+id_rsa
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Downloaded tools (không commit binary)
+/vendor/
+.mypy_cache/

@@ -1,0 +1,74 @@
+# Learnings (bài học)
+
+> Ghi lại điều đã thử, kết quả, và điều nên làm/không nên làm lần sau.
+
+## 2026-12-09 — Khởi tạo bộ não
+- Đã thử: Tạo skeleton `.harness/brain/*` và cập nhật `AGENTS.md`.
+- Kết quả: Có nơi lưu quyết định/bài học, có protocol phản biện và playbook tự phát triển, có matrix JSON khởi đầu.
+- Bài học:
+  - Nên ghi “bằng chứng” (lệnh/file/kết quả) thay vì mô tả chung chung.
+  - Nên cập nhật ngay sau khi hoàn thành một thay đổi lớn để tránh quên bối cảnh.
+
+## 2026-12-09 — Build UI trên Android/Termux
+- Đã thử: Tải binary `@esbuild/android-arm64` chạy trực tiếp; mọi tham số bị hiểu sai, báo “Must use outdir…”.
+- Kết quả: Chuyển sang `esbuild-wasm` chạy bằng Node trong prefix Termux; typecheck `tsc` + build ổn định, bundle lặp lại giống nhau.
+- Bài học: Trên Android nên ưu tiên công cụ WASM/JS thuần hơn binary native; kiểm tra bundle khớp source bằng hash hoặc CI diff.
+
+## 2026-12-10 — Memory SQLite và compaction
+- Đã thử: FTS5 + vector hashing 64 chiều; tìm từ khóa trước rồi rerank vector.
+- Kết quả: 9 test mới cho add/search/update/forget, sync L1, tự resolve lỗi,
+  compaction giữ yêu cầu hiện tại và lưu L2; toàn bộ 81 test pass.
+- Bài học:
+  - Vector hashing có va chạm từ vựng; cần yêu cầu token chung để tránh false positive.
+  - Compaction phải cắt theo cụm assistant(tool_calls)+tool để không tạo tool result mồ côi.
+  - Dedupe L2 theo session để mỗi bước không sinh vô hạn summary.
+  - Nên chừa token cho dòng ghi chú `[context]` trước khi trim cứng.
+
+## 2026-12-10 — Kiểm chứng thực thi
+
+- Đã thử: thêm `harness/verify.py` với fingerprint tool, đếm bước không tiến triển,
+  tự chạy test ở `full-auto`, và chặn kết luận khi chưa test/đọc diff.
+- Kết quả: 10 test verification mới; toàn bộ 92 test pass. Agent có thêm
+  `TurnResult.verified`/`verification`; event `verify.*` phục vụ UI/telemetry.
+- Bài học:
+  - Không nên tạo `role=tool` giả cho auto test: dễ sinh tool result mồ côi; dùng
+    event + directive user là đủ.
+  - Đếm lặp tool phải reset sau khi file/test thay đổi, nếu không sẽ báo nhầm việc
+    đọc lại cùng file sau khi sửa.
+  - Trong workspace không có test/git, engine chỉ cảnh báo `[chưa kiểm chứng]`
+    thay vì chặn vô hạn.
+  - `verified` phải là `False` khi còn block: một lệnh test khác pass không chứng
+    minh regression của lệnh cũ đã được sửa.
+  - Khi hết `max_repair_rounds`, câu trả lời phải nói rõ phần chưa xác nhận; không
+    được biến thiếu bằng chứng thành "thành công".
+
+## 2026-12-10 — Port verification sang Rust
+
+- Đã thử: viết `verify.rs` không crate ngoài, thêm `exit_code` vào `ToolResult`, tích
+  hợp auto test/repair vào cả `run()` và `run_session()`.
+- Kết quả: `cargo test --workspace` pass 63 test harness-host (+2 bench core);
+  `rustfmt` đã chạy cho `verify.rs`; UI web hiển thị `[tự kiểm chứng]`/`[chưa kiểm chứng]`.
+- Bài học:
+  - Đừng đặt tên `phase()` cho cả getter và setter; Rust không overload — dùng
+    `set_phase()` để tránh lỗi E0061.
+  - `Json` không derive `Default`; struct chứa `Json` phải tự viết `Default`.
+  - Test cũ giả định event cuối là `turn.done`, nên mọi event `verify.*` phải append
+    trước đó.
+  - Auto verify phải tôn trọng `approval == "full-auto"` và `allow_shell`, nếu không
+    sẽ chạy lệnh ngoài quyền hoặc treo chờ phê duyệt.
+  - Skip test agent khi thiếu `` để CI tối giản vẫn xanh.
+
+## 2026-12-10 — Bài học port TOML/memory/diff Rust
+
+- `toml_lite` cần hiểu inline table `{ ... }` vì `config/providers.toml` có
+  `rate_limit = { ... }`; nếu chỉ hỗ trợ `[section]` sẽ parse hỏng cả file.
+- `Path` chỉ dùng trong test thì phải `#[cfg(test)] use std::path::Path;`, nếu không
+  build thường warning unused import.
+- Không nên coi `git diff --stat`/`--name-only` là đã review: phải thấy đường dẫn trong
+  header `diff --git`/`+++` của diff nội dung, hoặc `read` lại đúng file.
+- Memory JSON cần ghi nguyên tử (tmp + rename) và mutex tiến trình; nếu không, nhiều
+  worker `serve` có thể ghi đè hoặc đọc file dở.
+- Trên môi trường Android này, chạy binary bằng **đường dẫn tuyệt đối**; `cargo run` có
+  thể báo `expected absolute path`.
+- CLI optional value (`--prune [ngày]`) phải tự kiểm tra token kế tiếp có bắt đầu bằng
+  `-` hay không, vì parser viết tay không có `nargs="?"`.

@@ -1,0 +1,92 @@
+# Decisions (nhật ký quyết định)
+
+> Ghi các quyết định quan trọng: bối cảnh → lựa chọn → lý do → hệ quả/ghi chú.
+
+## 2026-12-09 — Thiết lập “bộ não bằng file” trong repo
+- Bối cảnh: Người dùng yêu cầu xây dựng khả năng ghi nhớ, phản biện, và “tự phát triển có kiểm soát”; repo đã có `docs/12-bo-nao-lam-viec.md` mô tả quy trình làm việc.
+- Lựa chọn: Tạo cấu trúc `.harness/brain/` (memory, protocols, playbooks, matrix) + bổ sung luật vào `AGENTS.md`.
+- Lý do:
+  - Dễ tra cứu bằng `read`/`grep`, không phụ thuộc bộ nhớ phiên.
+  - Có nơi chuẩn để ghi quyết định/bài học và chạy self-critique.
+- Ghi chú: Đây là cơ chế “bền vững bằng file”, không phải bộ nhớ ẩn của model.
+
+## 2026-12-09 — Chuyển UI web sang TypeScript, bundle commit sẵn
+- Bối cảnh: UI một file `web/index.html` sẽ phình to khi thêm tính năng; cần kiểu tĩnh để mở rộng an toàn.
+- Lựa chọn: Tách logic sang `web/src/*.ts`, build bundle `web/assets/app.js` bằng `esbuild-wasm`, commit bundle; thêm `web/package.json`, `web/tsconfig.json`, job CI web.
+- Lý do:
+  - Runtime không cần Node/npm: và Rust chỉ phục vụ file tĩnh.
+  - `esbuild-wasm` chạy được cả trên Android/Termux (binary esbuild native bị lỗi đọc tham số trên máy này).
+  - Bundle commit + CI `git diff` giúp phát hiện quên build lại.
+- Hệ quả: Sửa UI phải chạy `npm run typecheck && npm run build`; Rust nhúng thêm `EMBEDDED_APP` để binary tải về vẫn có UI.
+
+## 2026-12-10 — Trí nhớ nhiều tầng L0–L3 trên SQLite
+- Bối cảnh: cắt lịch sử thô làm mất mục tiêu/quyết định/TODO/lỗi khi phiên dài.
+- Lựa chọn:
+  - `harness/memory.py` lưu L1–L3 trong `$HARNESS_HOME/memory.sqlite3`.
+  - L0 dựng mỗi lượt (không lưu DB); L1 rút tăng dần từ event log; L2 là summary
+    phần bị nén; L3 là kiến thức/quy tắc dài hạn.
+  - Tìm kiếm FTS5 trước, vector hashing cục bộ sau (không gọi mạng).
+  - Ngân sách token tính theo `model.context`, `max_output`, safety margin;
+    compaction ở 65–75%.
+- Lý do: offline, không phụ thuộc embedding API; SQLite có sẵn trong stdlib;
+  giữ được cấu trúc quan trọng khi context bị nén.
+- Hệ quả: backend đã dùng memory; Rust chưa port. Tóm tắt là heuristic,
+  vector là từ vựng (chưa phải embedding ngữ nghĩa).
+
+## 2026-12-10 — Execution Verification Engine
+
+- Bối cảnh: quy trình 6 bước trong prompt vẫn phụ thuộc việc model có tự nhớ kiểm
+  chứng hay không; agent có thể tuyên bố xong khi chưa chạy test hoặc tạo regression.
+- Lựa chọn:
+  - `harness/verify.py` theo dõi bằng chứng trong lượt: file đã sửa, test đã chạy,
+    diff đã đọc, tool call lặp, số bước không tiến triển.
+  - Chặn kết luận (`verify.directive`) khi sửa file mà chưa test lại/đọc diff; cho
+    model tối đa `max_repair_rounds` lượt sửa.
+  - Ở `full-auto`, tự chạy lệnh test đã nhận diện sau khi sửa; chế độ khác chỉ nhắc.
+  - Kết luận không có bằng chứng bị gắn `[chưa kiểm chứng]` thay vì báo thành công.
+  - `verify.directive` được chuyển thành message user; auto test ghi event riêng,
+    không tạo tool result mồ côi.
+- Lý do: kiểm chứng phải dựa trên kết quả tool thật, không dựa vào lời model; vẫn
+  giữ vòng lặp do model điều khiển và không cần gọi thêm model.
+- Hệ quả: backend có engine; Rust chưa port. Phát hiện diff dựa trên `git`
+  hoặc đọc lại file, chưa phân tích AST/diff ngữ nghĩa.
+
+## 2026-12-10 — Port Verification Engine sang Rust host
+
+- Bối cảnh: engine đã chạy ở nhưng binary Rust vẫn bỏ qua event `verify.*`;
+  người dùng cần hai backend cùng chặn kết luận thiếu bằng chứng.
+- Lựa chọn:
+  - `rust/.../verify.rs` port cấu trúc `harness/verify.py`: fingerprint FNV-1a tự
+    viết, nhận diện lệnh không regex, theo dõi file/test/diff/lặp/không tiến triển.
+  - `ToolResult` thêm `exit_code`, parse từ dòng `[exit N]` của `tool_bash`, và ghi
+    vào event `tool.result` để verifier/UI đọc được.
+  - `AgentConfig` có `VerifyConfig`; `run`/`run_session` tự verify ở `full-auto`,
+    chèn directive repair, tối đa `max_repair_rounds`, rồi gắn `[chưa kiểm chứng]`.
+  - Cấu hình qua `HARNESS_VERIFY_*` vì Rust chưa có parser TOML.
+  - `verify.completed` ghi trước `turn.done`; `verify.directive` map thành message
+    user trong `Session::messages()`; idle row có `verified` cho UI web.
+- Lý do: giữ hành vi hai backend tương đương, không thêm dependency ngoài, không
+  phá shape event cũ.
+- Hệ quả: 63 test harness-host pass; Rust chưa có memory L1–L3 và chưa đọc TOML.
+
+## 2026-12-10 — Rust đọc TOML + memory L1–L3, siết diff review
+
+- Bối cảnh: sau `aad5d6c`, Rust vẫn cấu hình bằng env, chưa có memory, và diff review
+  chỉ cần một lệnh `git diff --stat` là qua.
+- Lựa chọn:
+  - `toml_lite.rs` tự viết (bảng, inline table, mảng nhiều dòng, comment); đọc
+    `config/harness.toml` theo `HARNESS_CONFIG` hoặc tìm ngược từ cwd. File > env >
+    default, env `HARNESS_*` vẫn ghi đè để test/CI linh hoạt.
+  - `memory.rs` lưu JSON tại `$HARNESS_HOME/memory.json`, API bám `harness/memory.py`:
+    L1/L2/L3, sync event idempotent theo `seq`, keyword + vector hashing 64 chiều,
+    context_block, working_summary, prune, redaction.
+  - Chỉ chèn memory khi bật; lỗi memory không được làm chết lượt.
+  - Diff review tính theo từng file: `git diff` nội dung hoặc `read` lại file; `--stat`/
+    `--name-only`/`--check` chỉ là tín hiệu, không đủ. Ghi lại nội dung không đổi bị
+    cảnh báo `no_effective_change`.
+  - Auto test giữ nguyên `full-auto` như ; không mở sang `auto-edit`.
+  - Thêm CLI `memory` để port API và kiểm tra store thật.
+- Lý do: hành vi hai host phải tương đương, không thêm crate, và không vượt quyền
+  approval khi tự chạy shell.
+- Hệ quả: `cargo test --workspace` 72 test pass, không warning; memory Rust không đọc
+  chung file SQLite với ; providers.toml và compaction bằng model vẫn còn thiếu.

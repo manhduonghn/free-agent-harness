@@ -1,0 +1,1391 @@
+// src/elements.ts
+function byId(id) {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Thi\u1EBFu ph\u1EA7n t\u1EED #${id}`);
+  return element;
+}
+var els = {
+  sidebar: byId("sidebar"),
+  overlay: document.getElementById("overlay"),
+  sessions: byId("sessions"),
+  messages: byId("messages"),
+  title: byId("sessionTitle"),
+  dir: byId("sessionDir"),
+  model: byId("modelSelect"),
+  agent: byId("agentSelect"),
+  stop: byId("stopBtn"),
+  rename: byId("renameBtn"),
+  remove: byId("deleteBtn"),
+  prompt: byId("prompt"),
+  send: byId("sendBtn"),
+  attachBtn: byId("attachBtn"),
+  imageInput: byId("imageInput"),
+  attachPreview: byId("attachPreview"),
+  statusDot: byId("statusDot"),
+  statusText: byId("statusText"),
+  toast: byId("toast"),
+  newDialog: byId("newDialog"),
+  newDir: byId("newDir"),
+  newModel: byId("newModel"),
+  settingsDialog: byId("settingsDialog"),
+  apiBase: byId("apiBase"),
+  apiSecret: byId("apiSecret"),
+  defaultDir: byId("defaultDir"),
+  emptyStatus: byId("emptyStatus"),
+  themeBtn: byId("themeBtn"),
+  settingsProvider: byId("settingsProvider"),
+  settingsModel: byId("settingsModel"),
+  keyList: byId("keyList"),
+  settingsApproval: byId("settingsApproval"),
+  settingsReasoning: byId("settingsReasoning"),
+  settingsStream: byId("settingsStream"),
+  settingsPath: byId("settingsPath")
+};
+
+// src/state.ts
+var state = {
+  base: localStorage.getItem("fh.api") || location.origin,
+  secret: localStorage.getItem("fh.secret") || "",
+  defaultDir: localStorage.getItem("fh.dir") || "",
+  theme: localStorage.getItem("fh.theme") === "light" ? "light" : "dark",
+  serverDir: "",
+  sessions: [],
+  current: null,
+  messages: [],
+  live: "",
+  liveReasoning: "",
+  models: [],
+  agents: ["build", "plan"],
+  busy: false,
+  stopping: false,
+  sse: null,
+  sseOk: false,
+  pollTimer: null,
+  reloadTimer: null,
+  loading: false,
+  stickBottom: true,
+  reasoning: localStorage.getItem("fh.reasoning") !== "0",
+  serverSettings: null,
+  serverSettingsOk: false,
+  keyDrafts: {},
+  keyClears: /* @__PURE__ */ new Set()
+};
+
+// src/dom.ts
+var toastTimer;
+function toast(message, isError = false) {
+  els.toast.textContent = message;
+  els.toast.className = "toast show" + (isError ? " err" : "");
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => els.toast.classList.remove("show"), 3200);
+}
+function escapeHtml(text) {
+  return String(text == null ? "" : text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function renderText(text) {
+  const raw = String(text == null ? "" : text);
+  const pieces = [];
+  const fence = /```([^\n`]*)\n([\s\S]*?)```/g;
+  let last = 0;
+  let match;
+  while ((match = fence.exec(raw)) !== null) {
+    pieces.push({ type: "text", value: raw.slice(last, match.index) });
+    pieces.push({ type: "code", lang: match[1].trim(), value: match[2] });
+    last = fence.lastIndex;
+  }
+  pieces.push({ type: "text", value: raw.slice(last) });
+  return pieces.map((part) => {
+    if (part.type === "code") {
+      return "<pre><code>" + escapeHtml(part.value.replace(/\n$/, "")) + "</code></pre>";
+    }
+    let html = escapeHtml(part.value);
+    html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+    html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    return html.replace(/\n/g, "<br>");
+  }).join("");
+}
+function ago(ms) {
+  if (!ms) return "";
+  const diff = Math.max(0, Date.now() - ms);
+  if (diff < 6e4) return "v\u1EEBa xong";
+  if (diff < 36e5) return Math.floor(diff / 6e4) + " ph\xFAt";
+  if (diff < 864e5) return Math.floor(diff / 36e5) + " gi\u1EDD";
+  return Math.floor(diff / 864e5) + " ng\xE0y";
+}
+function toolLabel(name, input) {
+  const n = String(name || "tool");
+  const inp = input && typeof input === "object" ? input : {};
+  const rawPath = inp.path || inp.filePath || inp.cwd || "";
+  const path = rawPath ? String(rawPath) : "";
+  const shortPath = path ? path.split("/").slice(-2).join("/") : "";
+  const rawCommand = inp.command ? String(inp.command) : "";
+  const cmdShort = rawCommand ? rawCommand.replace(/\s+/g, " ").slice(0, 70) : "";
+  const map = {
+    read: ["\u{1F4C4}", "\u0110\u1ECDc file", shortPath || path],
+    write: ["\u270F\uFE0F", "Ghi file", shortPath || path],
+    edit: ["\u{1F6E0}\uFE0F", "S\u1EEDa file", shortPath || path],
+    bash: ["\u{1F4BB}", "Ch\u1EA1y shell", cmdShort],
+    glob: ["\u{1F50E}", "T\xECm file", String(inp.pattern || "")],
+    grep: ["\u{1F50D}", "T\xECm n\u1ED9i dung", String(inp.pattern || "")],
+    ls: ["\u{1F4C1}", "Li\u1EC7t k\xEA", shortPath || path || "."],
+    todo: ["\u2611\uFE0F", "C\u1EADp nh\u1EADt vi\u1EC7c", ""],
+    question: ["\u2753", "H\u1ECFi ng\u01B0\u1EDDi d\xF9ng", String(inp.question || "")],
+    task: ["\u{1F9E9}", "Subagent/Task", inp.description ? String(inp.description) : (Array.isArray(inp.tasks) ? inp.tasks.length + " task" : "")]
+  };
+  const meta = map[n] || ["\u2699\uFE0F", n, shortPath || cmdShort || ""];
+  return { icon: meta[0], label: meta[1], detail: meta[2] };
+}
+function label(text) {
+  const div = document.createElement("div");
+  div.className = "label";
+  div.textContent = text;
+  return div;
+}
+function preBlock(text) {
+  const pre = document.createElement("pre");
+  pre.textContent = text;
+  return pre;
+}
+function autosize() {
+  els.prompt.style.height = "auto";
+  els.prompt.style.height = Math.min(180, els.prompt.scrollHeight) + "px";
+}
+
+// src/api.ts
+function apiUrl(path) {
+  return state.base.replace(/\/+$/, "") + path;
+}
+function authHeader() {
+  if (!state.secret) return null;
+  const raw = "harness:" + state.secret;
+  try {
+    return "Basic " + btoa(unescape(encodeURIComponent(raw)));
+  } catch {
+    return "Basic " + btoa(raw);
+  }
+}
+function backendLabel() {
+  try {
+    return new URL(state.base).host || state.base;
+  } catch {
+    return state.base;
+  }
+}
+async function api(path, options = {}) {
+  const { body: rawBody, headers: rawHeaders, ...rest } = options;
+  const headers = new Headers(rawHeaders);
+  let body = rawBody;
+  if (rawBody !== void 0 && typeof rawBody !== "string") {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(rawBody);
+  }
+  const auth = authHeader();
+  if (auth) headers.set("Authorization", auth);
+  const opts = {
+    ...rest,
+    headers,
+    body,
+    credentials: "same-origin"
+  };
+  const res = await fetch(apiUrl(path), opts);
+  if (res.status === 204) return null;
+  const text = await res.text();
+  let payload = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    payload = text;
+  }
+  if (!res.ok) {
+    const record = payload && typeof payload === "object" ? payload : null;
+    const message = record && (record.message || record.error) || typeof payload === "string" && payload.slice(0, 160) || "HTTP " + res.status;
+    const err = new Error(String(message));
+    err.status = res.status;
+    throw err;
+  }
+  return payload;
+}
+function consumeUrlToken() {
+  try {
+    const url = new URL(location.href);
+    const token = url.searchParams.get("token") || url.searchParams.get("secret") || "";
+    if (token) {
+      state.secret = token;
+      localStorage.setItem("fh.secret", token);
+      url.searchParams.delete("token");
+      url.searchParams.delete("secret");
+      history.replaceState(
+        {},
+        url.pathname + (url.search || "") + (url.hash || "")
+      );
+      toast("\u0110\xE3 nh\u1EADn secret t\u1EEB link");
+    }
+  } catch {
+  }
+}
+
+// src/messages.ts
+function isNearBottom() {
+  return els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 120;
+}
+function scrollToBottom(force = false) {
+  if (force || state.stickBottom) {
+    requestAnimationFrame(() => {
+      els.messages.scrollTop = els.messages.scrollHeight;
+    });
+  }
+}
+function ensureLiveNode() {
+  let node = document.getElementById("liveRow");
+  if (node) return node;
+  node = document.createElement("div");
+  node.id = "liveRow";
+  node.className = "row assistant";
+  node.innerHTML = '<div class="assistant"><details class="reasoning live-reasoning" id="liveReasoning" open hidden><summary>Suy lu\u1EADn tr\u1EF1c ti\u1EBFp</summary><div class="body" id="liveReasoningBody"></div></details><div class="text" id="liveText"></div><div class="live-indicator" id="liveIndicator"><span class="spinner"></span><span id="liveIndicatorText">\u0110ang tr\u1EA3 l\u1EDDi\u2026</span><span class="dots"><span></span><span></span><span></span></span></div></div>';
+  els.messages.appendChild(node);
+  return node;
+}
+function updateLiveNode() {
+  if (!state.live && !state.liveReasoning) {
+    const node2 = document.getElementById("liveRow");
+    if (node2) node2.remove();
+    return;
+  }
+  const node = ensureLiveNode();
+  const reasoningBox = node.querySelector("#liveReasoning");
+  const reasoningBody = node.querySelector("#liveReasoningBody");
+  const text = node.querySelector("#liveText");
+  const indicator = node.querySelector("#liveIndicatorText");
+  const showReasoning = state.reasoning && !!state.liveReasoning;
+  reasoningBox.hidden = !showReasoning;
+  if (showReasoning && reasoningBody.textContent !== state.liveReasoning) {
+    reasoningBody.textContent = state.liveReasoning;
+  }
+  if (state.live) {
+    text.hidden = false;
+    text.innerHTML = renderText(state.live);
+  } else if (state.liveReasoning && !state.reasoning) {
+    text.hidden = false;
+    text.textContent = "(\u0111ang suy lu\u1EADn\u2026)";
+  } else {
+    text.hidden = true;
+    text.innerHTML = "";
+  }
+  indicator.textContent = state.liveReasoning && !state.live ? "\u0110ang suy lu\u1EADn\u2026" : "\u0110ang tr\u1EA3 l\u1EDDi\u2026";
+  scrollToBottom(false);
+}
+function renderMessages(forceScroll = false) {
+  const keepBottom = forceScroll || isNearBottom();
+  els.messages.innerHTML = "";
+  if (!state.current) {
+    els.messages.innerHTML = '<div class="empty"><h2>Ch\xE0o b\u1EA1n \u{1F44B}</h2><div>Ch\u1ECDn m\u1ED9t phi\xEAn ho\u1EB7c t\u1EA1o phi\xEAn m\u1EDBi r\u1ED3i nh\u1EADp y\xEAu c\u1EA7u.</div><div class="pill">' + escapeHtml(
+      (() => {
+        try {
+          return new URL(state.base).host || state.base;
+        } catch {
+          return state.base;
+        }
+      })()
+    ) + "</div></div>";
+    return;
+  }
+  if (!state.messages.length && !state.live && !state.liveReasoning) {
+    const div = document.createElement("div");
+    div.className = "empty";
+    div.innerHTML = '<h2>B\u1EAFt \u0111\u1EA7u th\xF4i</h2><div>Nh\u1EADp y\xEAu c\u1EA7u b\xEAn d\u01B0\u1EDBi. Agent c\xF3 th\u1EC3 \u0111\u1ECDc/s\u1EEDa file v\xE0 ch\u1EA1y l\u1EC7nh trong th\u01B0 m\u1EE5c phi\xEAn.</div><div class="pill">' + escapeHtml(state.current.location && state.current.location.directory || "") + "</div>";
+    els.messages.appendChild(div);
+    return;
+  }
+  for (const message of state.messages) {
+    els.messages.appendChild(messageRow(message));
+  }
+  if (state.live || state.liveReasoning) updateLiveNode();
+  if (keepBottom) scrollToBottom(true);
+}
+function messageRow(message) {
+  const row = document.createElement("div");
+  row.className = "row " + (message.type === "user" ? "user" : "assistant");
+  if (message.type === "user") {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    if (message.text) {
+      const t = document.createElement("div");
+      t.textContent = message.text;
+      bubble.appendChild(t);
+    }
+    const imgs = Array.isArray(message.images) ? message.images : [];
+    if (imgs.length) {
+      const wrap = document.createElement("div");
+      wrap.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px";
+      for (const imgPart of imgs) {
+        const url = imgPart && imgPart.image_url && imgPart.image_url.url ? imgPart.image_url.url : (imgPart && imgPart.url);
+        if (!url) continue;
+        const im = document.createElement("img");
+        im.src = url;
+        im.style.cssText = "max-width:220px;max-height:220px;border-radius:10px;border:1px solid var(--line)";
+        wrap.appendChild(im);
+      }
+      bubble.appendChild(wrap);
+    }
+    row.appendChild(bubble);
+    return row;
+  }
+  if (message.type === "idle") {
+    const div = document.createElement("div");
+    div.className = "idle" + (message.outcome && message.outcome !== "succeeded" ? " bad" : "");
+    const map = {
+      succeeded: "l\u01B0\u1EE3t xong",
+      aborted: "\u0111\xE3 d\u1EEBng",
+      failed: "l\u1ED7i",
+      verify: "d\u1EEBng ki\u1EC3m ch\u1EE9ng"
+    };
+    const verified = message.verified === true ? " \xB7 [t\u1EF1 ki\u1EC3m ch\u1EE9ng]" : message.verified === false ? " \xB7 [ch\u01B0a ki\u1EC3m ch\u1EE9ng]" : "";
+    div.textContent = (map[message.outcome || ""] || "l\u01B0\u1EE3t xong") + verified + (message.error && message.error.message ? " \xB7 " + message.error.message : "");
+    row.appendChild(div);
+    return row;
+  }
+  const box = document.createElement("div");
+  box.className = "assistant";
+  const parts = Array.isArray(message.content) ? message.content : [];
+  for (const part of parts) {
+    if (part.type === "reasoning" && state.reasoning) {
+      const details = document.createElement("details");
+      details.className = "reasoning";
+      const summary = document.createElement("summary");
+      summary.textContent = "Suy lu\u1EADn";
+      const body = document.createElement("div");
+      body.className = "body";
+      body.textContent = part.text || "";
+      details.append(summary, body);
+      box.appendChild(details);
+    } else if (part.type === "text") {
+      const div = document.createElement("div");
+      div.className = "text";
+      div.innerHTML = renderText(part.text || "");
+      box.appendChild(div);
+    } else if (part.type === "tool") {
+      box.appendChild(toolCard(part));
+    }
+  }
+  if (message.model && message.model.id) {
+    const foot = document.createElement("div");
+    foot.style.cssText = "color:var(--muted);font-size:11px;margin-top:4px";
+    foot.textContent = (message.model.providerID || "") + " / " + message.model.id;
+    box.appendChild(foot);
+  }
+  row.appendChild(box);
+  return row;
+}
+function toolCard(part) {
+  const card = document.createElement("div");
+  const status = part.state && part.state.status || "running";
+  card.className = "tool";
+  card.dataset.status = status;
+  const meta = toolLabel(part.name, part.state && part.state.input);
+  const head = document.createElement("div");
+  head.className = "tool-head";
+  const icon = document.createElement("span");
+  if (status === "running") {
+    icon.className = "spinner";
+  } else {
+    icon.className = status === "completed" ? "okdot" : "errdot";
+  }
+  const name = document.createElement("span");
+  name.className = "tool-name";
+  name.textContent = meta.icon + " " + meta.label;
+  const detail = document.createElement("span");
+  detail.className = "tool-meta";
+  detail.textContent = meta.detail || "";
+  detail.title = meta.detail || "";
+  const badge = document.createElement("span");
+  badge.className = "badge";
+  badge.textContent = status === "completed" ? "xong" : status === "error" ? "l\u1ED7i" : "\u0111ang ch\u1EA1y";
+  head.append(icon, name, detail, badge);
+  const body = document.createElement("div");
+  body.className = "tool-body";
+  const input = part.state && part.state.input;
+  if (input !== void 0 && input !== null && input !== "") {
+    body.appendChild(label("\u0110\u1EA7u v\xE0o"));
+    const serialized = typeof input === "string" ? input : JSON.stringify(input, null, 2);
+    body.appendChild(preBlock(serialized ?? ""));
+  }
+  const content = part.state && Array.isArray(part.state.content) ? part.state.content : [];
+  const output = content.map((block) => block && block.text != null ? block.text : "").join("");
+  if (output) {
+    body.appendChild(
+      label(status === "running" ? "\u0110ang nh\u1EADn k\u1EBFt qu\u1EA3" : "K\u1EBFt qu\u1EA3")
+    );
+    body.appendChild(preBlock(output));
+  } else if (status === "running") {
+    body.appendChild(label("Tr\u1EA1ng th\xE1i"));
+    const p = document.createElement("div");
+    p.style.cssText = "color:var(--muted);font-size:12.5px;padding:4px 0 2px";
+    p.textContent = part.name === "bash" ? "L\u1EC7nh \u0111ang ch\u1EA1y\u2026 b\u1EA1n c\xF3 th\u1EC3 b\u1EA5m D\u1EEBng \u0111\u1EC3 ng\u1EAFt." : "\u0110ang th\u1EF1c hi\u1EC7n\u2026";
+    body.appendChild(p);
+  }
+  if (part.state && part.state.error && part.state.error.message) {
+    body.appendChild(label("L\u1ED7i"));
+    body.appendChild(preBlock(part.state.error.message));
+  }
+  head.addEventListener("click", () => card.classList.toggle("open"));
+  if (status === "error") card.classList.add("open");
+  card.append(head, body);
+  return card;
+}
+function applyReasoning(on) {
+  state.reasoning = !!on;
+  localStorage.setItem("fh.reasoning", state.reasoning ? "1" : "0");
+  if (state.current) {
+    renderMessages(false);
+  } else {
+    const row = document.getElementById("liveRow");
+    if (row && !state.live && !state.liveReasoning) row.remove();
+    else if (row) updateLiveNode();
+  }
+}
+
+// src/models.ts
+function fillModels() {
+  els.model.innerHTML = "";
+  els.newModel.innerHTML = "";
+  if (!state.models.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "(ch\u01B0a c\xF3 model)";
+    els.model.appendChild(opt);
+    els.newModel.appendChild(opt.cloneNode(true));
+    return;
+  }
+  for (const model of state.models) {
+    const value = (model.providerID || "") + "\0" + (model.modelID || model.id || "");
+    const labelText = (model.providerID ? model.providerID + " / " : "") + (model.modelID || model.id || "");
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = labelText;
+    els.model.appendChild(option);
+    els.newModel.appendChild(option.cloneNode(true));
+  }
+  if (state.current && state.current.model) {
+    setSelectValue(
+      els.model,
+      state.current.model.providerID,
+      state.current.model.id
+    );
+  }
+  if (!els.newModel.value && els.model.value) els.newModel.value = els.model.value;
+}
+function setSelectValue(select, provider, model) {
+  const value = (provider || "") + "\0" + (model || "");
+  for (const option of Array.from(select.options)) {
+    if (option.value === value) {
+      select.value = value;
+      return;
+    }
+  }
+}
+function currentModel() {
+  const value = els.model.value || "";
+  const index = value.indexOf("\0");
+  if (index < 0) return null;
+  return {
+    providerID: value.slice(0, index),
+    modelID: value.slice(index + 1)
+  };
+}
+async function loadInfo() {
+  try {
+    const payload = await api("/api/info");
+    const data = payload && payload.data;
+    if (data && data.workdir) {
+      state.serverDir = data.workdir;
+      if (!state.defaultDir) {
+        state.defaultDir = data.workdir;
+        els.defaultDir.value = data.workdir;
+        els.newDir.value = data.workdir;
+      }
+    }
+  } catch {
+  }
+}
+async function loadModels() {
+  try {
+    const payload = await api("/api/model");
+    state.models = payload && payload.data || [];
+    fillModels();
+  } catch (err) {
+    if (err.status !== 401) {
+      toast("Kh\xF4ng t\u1EA3i \u0111\u01B0\u1EE3c model: " + err.message, true);
+    }
+  }
+}
+async function loadAgents() {
+  try {
+    const payload = await api("/api/agent");
+    const rows = payload && payload.data || [];
+    if (rows.length) {
+      state.agents = rows.map((row) => row.id).filter(Boolean);
+      els.agent.innerHTML = "";
+      for (const id of state.agents) {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = id;
+        els.agent.appendChild(option);
+      }
+    }
+  } catch {
+  }
+}
+async function setModel(model, quiet = false) {
+  if (!state.current || !model || !model.providerID) return;
+  try {
+    await api(
+      "/api/session/" + encodeURIComponent(state.current.id) + "/model",
+      {
+        method: "POST",
+        body: {
+          model: { providerID: model.providerID, modelID: model.modelID }
+        }
+      }
+    );
+    state.current.model = {
+      providerID: model.providerID,
+      id: model.modelID
+    };
+    if (!quiet) toast("\u0110\xE3 \u0111\u1ED5i model");
+  } catch (err) {
+    toast("\u0110\u1ED5i model l\u1ED7i: " + err.message, true);
+  }
+}
+async function setAgent(agent) {
+  if (!state.current) return;
+  try {
+    await api(
+      "/api/session/" + encodeURIComponent(state.current.id) + "/agent",
+      { method: "POST", body: { agent } }
+    );
+    state.current.agent = agent;
+    toast("\u0110\xE3 \u0111\u1ED5i agent: " + agent);
+  } catch (err) {
+    toast("\u0110\u1ED5i agent l\u1ED7i: " + err.message, true);
+  }
+}
+
+// src/status.ts
+function setBusy(busy) {
+  state.busy = !!busy;
+  if (!state.busy) state.stopping = false;
+  els.stop.hidden = !state.busy;
+  els.stop.disabled = state.stopping;
+  els.stop.textContent = state.stopping ? "\u0110ang d\u1EEBng\u2026" : "\u25A0 D\u1EEBng";
+  els.statusDot.className = "status-dot " + (state.busy ? "busy" : state.sseOk ? "live" : "off");
+  els.statusText.textContent = state.busy ? state.stopping ? "\u0111ang d\u1EEBng l\u01B0\u1EE3t\u2026" : "\u0111ang ch\u1EA1y\u2026" : state.sseOk ? "tr\u1EF1c tuy\u1EBFn" : "\u0111ang polling";
+  els.emptyStatus.textContent = backendLabel();
+}
+function setStatusOff(err) {
+  state.sseOk = false;
+  if (!state.busy) {
+    els.statusDot.className = "status-dot off";
+    els.statusText.textContent = err && err.status === 401 ? "ch\u01B0a \u0111\u0103ng nh\u1EADp / sai secret" : "m\u1EA5t k\u1EBFt n\u1ED1i (\u0111ang th\u1EED l\u1EA1i)";
+  }
+}
+
+// src/sessions.ts
+function renderSessions() {
+  els.sessions.innerHTML = "";
+  if (!state.sessions.length) {
+    const div = document.createElement("div");
+    div.style.cssText = "color:var(--muted);font-size:12.5px;padding:8px 10px";
+    div.textContent = "Ch\u01B0a c\xF3 phi\xEAn n\xE0o.";
+    els.sessions.appendChild(div);
+    return;
+  }
+  for (const session of state.sessions) {
+    const btn = document.createElement("button");
+    btn.className = "session" + (state.current && state.current.id === session.id ? " active" : "");
+    btn.dataset.id = session.id;
+    const busy = !!(session.time && session.time.busy && session.time.busy > 0);
+    if (busy) btn.classList.add("busy");
+    const model = session.model || {};
+    const sub = session.location && session.location.directory || model.id || "";
+    btn.innerHTML = '<span class="dot"></span><span class="meta"><span class="title"></span><span class="sub"></span></span>';
+    btn.querySelector(".title").textContent = session.title || "Phi\xEAn m\u1EDBi";
+    btn.querySelector(".sub").textContent = (busy ? "\u0111ang ch\u1EA1y \xB7 " : "") + ago(session.time && session.time.updated) + (sub ? " \xB7 " + sub : "");
+    btn.title = sub;
+    btn.addEventListener("click", () => selectSession(session.id));
+    els.sessions.appendChild(btn);
+  }
+  setBusy(
+    state.sessions.some(
+      (s) => s.id === (state.current && state.current.id) && s.time && s.time.busy && s.time.busy > 0
+    )
+  );
+}
+async function loadSessions() {
+  try {
+    const payload = await api(
+      "/api/session?order=desc&limit=100"
+    );
+    state.sessions = payload && payload.data || [];
+    renderSessions();
+    if (state.current) {
+      const fresh = state.sessions.find((s) => s.id === state.current.id);
+      if (fresh) {
+        const wasBusy = !!(state.current.time && state.current.time.busy);
+        const nowBusy = !!(fresh.time && fresh.time.busy);
+        state.current = Object.assign({}, state.current, fresh);
+        applySessionHeader();
+        if (wasBusy && !nowBusy) {
+          state.stopping = false;
+          state.live = "";
+          state.liveReasoning = "";
+          scheduleReload(80);
+        }
+      } else {
+        state.current = null;
+        state.messages = [];
+        applySessionHeader();
+        renderMessages(true);
+      }
+    }
+    const cur = state.current && state.sessions.find((s) => s.id === state.current.id);
+    setBusy(!!(cur && cur.time && cur.time.busy));
+    els.emptyStatus.textContent = backendLabel();
+  } catch (err) {
+    setStatusOff(err);
+  }
+}
+async function openSession(id) {
+  try {
+    const payload = await api(
+      "/api/experimental/session/" + encodeURIComponent(id)
+    );
+    const data = payload && payload.data;
+    if (!data) throw new Error("kh\xF4ng c\xF3 d\u1EEF li\u1EC7u phi\xEAn");
+    state.current = data.session;
+    state.messages = data.messages || [];
+    state.live = "";
+    state.liveReasoning = "";
+    state.stickBottom = true;
+    applySessionHeader();
+    renderMessages(true);
+    renderSessions();
+    scheduleReload(0);
+  } catch (err) {
+    toast("Kh\xF4ng m\u1EDF \u0111\u01B0\u1EE3c phi\xEAn: " + err.message, true);
+  }
+}
+function closeSidebar() {
+  els.sidebar.classList.remove("open");
+  if (els.overlay) els.overlay.classList.remove("show");
+  const mb = document.getElementById("menuBtn");
+  if (mb) mb.setAttribute("aria-expanded", "false");
+}
+function openSidebar() {
+  els.sidebar.classList.add("open");
+  if (els.overlay) els.overlay.classList.add("show");
+  const mb = document.getElementById("menuBtn");
+  if (mb) mb.setAttribute("aria-expanded", "true");
+}
+function selectSession(id) {
+  closeSidebar();
+  if (state.current && state.current.id === id && state.messages.length) {
+    state.stickBottom = true;
+    renderMessages(true);
+    return;
+  }
+  openSession(id);
+}
+async function reloadCurrent() {
+  if (!state.current || state.loading) return;
+  state.loading = true;
+  try {
+    const payload = await api(
+      "/api/experimental/session/" + encodeURIComponent(state.current.id)
+    );
+    const data = payload && payload.data;
+    if (!data) return;
+    state.current = data.session;
+    state.messages = data.messages || [];
+    const busy = !!(state.current.time && state.current.time.busy);
+    if (!busy) {
+      state.live = "";
+      state.liveReasoning = "";
+      state.stopping = false;
+    }
+    applySessionHeader();
+    renderMessages(false);
+    renderSessions();
+    setBusy(busy);
+  } catch (err) {
+    if (err.status !== 401) console.warn("reload", err.message);
+  } finally {
+    state.loading = false;
+  }
+}
+function scheduleReload(delay) {
+  if (state.reloadTimer !== null) clearTimeout(state.reloadTimer);
+  state.reloadTimer = window.setTimeout(
+    reloadCurrent,
+    delay === void 0 ? 280 : delay
+  );
+}
+function applySessionHeader() {
+  const session = state.current;
+  if (!session) {
+    els.title.textContent = "Harness Chat";
+    els.dir.textContent = "ch\u01B0a ch\u1ECDn phi\xEAn";
+    els.rename.hidden = true;
+    els.remove.hidden = true;
+    els.stop.hidden = true;
+    return;
+  }
+  els.title.textContent = session.title || "Phi\xEAn m\u1EDBi";
+  els.dir.textContent = session.location && session.location.directory || "";
+  els.rename.hidden = false;
+  els.remove.hidden = false;
+  if (session.model) {
+    setSelectValue(els.model, session.model.providerID, session.model.id);
+  }
+  if (session.agent) els.agent.value = session.agent;
+  setBusy(!!(session.time && session.time.busy));
+}
+async function createSession(directory = "", model = null, retried = false) {
+  const body = {};
+  const dir = (directory || state.defaultDir || state.serverDir || "").trim();
+  if (dir) body.location = { directory: dir };
+  let payload;
+  try {
+    payload = await api("/api/session", {
+      method: "POST",
+      body
+    });
+  } catch (err) {
+    const pathError = err && err.status === 400 && /thư mục|root|directory/i.test(err.message || "");
+    if (!retried && dir && pathError) {
+      toast("\u0110\u01B0\u1EDDng d\u1EABn kh\xF4ng d\xF9ng \u0111\u01B0\u1EE3c, th\u1EED workspace m\u1EB7c \u0111\u1ECBnh");
+      state.defaultDir = state.serverDir || "";
+      localStorage.setItem("fh.dir", state.defaultDir);
+      els.defaultDir.value = state.defaultDir;
+      els.newDir.value = state.defaultDir;
+      return createSession("", model, true);
+    }
+    throw err;
+  }
+  const session = payload && payload.data;
+  if (!session) throw new Error("backend kh\xF4ng tr\u1EA3 phi\xEAn");
+  if (session.location && session.location.directory) {
+    state.defaultDir = session.location.directory;
+    localStorage.setItem("fh.dir", state.defaultDir);
+  }
+  state.sessions.unshift(session);
+  renderSessions();
+  await openSession(session.id);
+  if (model && model.providerID && model.modelID) {
+    await setModel(model, true);
+  }
+  return session;
+}
+const pendingImages = [];
+function renderAttachPreview() {
+  const box = els.attachPreview;
+  box.innerHTML = "";
+  if (!pendingImages.length) { box.style.display = "none"; return; }
+  box.style.display = "flex";
+  pendingImages.forEach((src, i) => {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:relative;width:56px;height:56px";
+    const img = document.createElement("img");
+    img.src = src;
+    img.style.cssText = "width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line)";
+    const btn = document.createElement("button");
+    btn.textContent = "×";
+    btn.title = "Bỏ ảnh";
+    btn.style.cssText = "position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:999px;border:1px solid var(--line);background:var(--bg-card);color:var(--text);font-size:12px;line-height:18px;padding:0";
+    btn.onclick = () => { pendingImages.splice(i, 1); renderAttachPreview(); };
+    wrap.append(img, btn);
+    box.appendChild(wrap);
+  });
+}
+async function addImageFiles(files) {
+  for (const file of Array.from(files || [])) {
+    if (!file.type || !file.type.startsWith("image/")) continue;
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("không đọc được ảnh"));
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.readAsDataURL(file);
+    });
+    if (dataUrl.startsWith("data:image/")) pendingImages.push(dataUrl);
+  }
+  renderAttachPreview();
+}
+async function sendPrompt() {
+  const text = els.prompt.value.trim();
+  const images = pendingImages.slice();
+  if (!text && !images.length) return;
+  els.send.disabled = true;
+  try {
+    let session = state.current;
+    if (!session) {
+      session = await createSession(state.defaultDir || "", currentModel());
+    }
+    const id = session.id;
+    await api("/api/session/" + encodeURIComponent(id) + "/prompt", {
+      method: "POST",
+      body: { text, images }
+    });
+    els.prompt.value = "";
+    pendingImages.length = 0;
+    renderAttachPreview();
+    autosize();
+    state.messages.push({
+      id: "local_" + Date.now(),
+      type: "user",
+      text: text || "[image]",
+      images: images.map((url) => ({ type: "image_url", image_url: { url } })),
+      time: { created: Date.now() }
+    });
+    state.live = "";
+    state.liveReasoning = "";
+    state.stickBottom = true;
+    renderMessages(true);
+    setBusy(true);
+    scheduleReload(700);
+    window.setTimeout(loadSessions, 900);
+  } catch (err) {
+    toast("G\u1EEDi l\u1ED7i: " + err.message, true);
+  } finally {
+    els.send.disabled = false;
+    els.prompt.focus();
+  }
+}
+async function interrupt() {
+  if (!state.current || state.stopping) return;
+  state.stopping = true;
+  setBusy(true);
+  try {
+    await api(
+      "/api/session/" + encodeURIComponent(state.current.id) + "/interrupt",
+      { method: "POST" }
+    );
+    toast("\u0110\xE3 y\xEAu c\u1EA7u d\u1EEBng (s\u1EBD d\u1EEBng \u1EDF \u0111i\u1EC3m an to\xE0n)");
+    scheduleReload(400);
+    window.setTimeout(loadSessions, 500);
+  } catch (err) {
+    state.stopping = false;
+    setBusy(true);
+    toast("D\u1EEBng l\u1ED7i: " + err.message, true);
+  }
+}
+async function renameSession() {
+  if (!state.current) return;
+  const title = window.prompt("T\xEAn phi\xEAn", state.current.title || "");
+  if (title === null) return;
+  try {
+    const payload = await api(
+      "/api/session/" + encodeURIComponent(state.current.id),
+      { method: "PATCH", body: { title: title.trim() || "Phi\xEAn m\u1EDBi" } }
+    );
+    state.current = payload && payload.data || state.current;
+    applySessionHeader();
+    await loadSessions();
+  } catch (err) {
+    toast("\u0110\u1ED5i t\xEAn l\u1ED7i: " + err.message, true);
+  }
+}
+async function deleteSession() {
+  if (!state.current) return;
+  if (!window.confirm('Xo\xE1 phi\xEAn "' + (state.current.title || "") + '"?')) {
+    return;
+  }
+  try {
+    await api("/api/session/" + encodeURIComponent(state.current.id), {
+      method: "DELETE"
+    });
+    state.current = null;
+    state.messages = [];
+    state.live = "";
+    state.liveReasoning = "";
+    applySessionHeader();
+    renderMessages(true);
+    await loadSessions();
+    toast("\u0110\xE3 xo\xE1 phi\xEAn");
+  } catch (err) {
+    toast("Xo\xE1 l\u1ED7i: " + err.message, true);
+  }
+}
+
+// src/settings.ts
+function fillSettingsModels() {
+  const data = state.serverSettings;
+  els.settingsModel.innerHTML = "";
+  if (!data) return;
+  const providerId = els.settingsProvider.value;
+  if (!providerId) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "T\u1EF1 \u0111\u1ED9ng theo route";
+    els.settingsModel.appendChild(opt);
+    return;
+  }
+  const provider = (data.providers || []).find((row) => row.id === providerId);
+  const models = provider && provider.models || [];
+  if (!models.length) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "(provider kh\xF4ng c\xF3 model trong catalog)";
+    els.settingsModel.appendChild(opt);
+    return;
+  }
+  for (const id of models) {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = id;
+    els.settingsModel.appendChild(opt);
+  }
+  const wanted = data.pinned && data.provider === providerId ? data.model : "";
+  if (wanted && models.includes(wanted)) els.settingsModel.value = wanted;
+  if (!els.settingsModel.value && els.settingsModel.options.length) {
+    els.settingsModel.selectedIndex = 0;
+  }
+}
+function renderKeyRows(providers) {
+  els.keyList.innerHTML = "";
+  const keyed = providers.filter((row) => row.needs_key);
+  if (!keyed.length) {
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent = "Kh\xF4ng c\xF3 provider n\xE0o c\u1EA7n token.";
+    els.keyList.appendChild(note);
+    return;
+  }
+  for (const provider of keyed) {
+    const row = document.createElement("div");
+    row.className = "key-row";
+    const name = document.createElement("div");
+    name.className = "key-name";
+    name.textContent = provider.id;
+    const stateEl = document.createElement("div");
+    stateEl.className = "key-state";
+    const cleared = state.keyClears.has(provider.id);
+    const has = !!provider.has_key && !cleared;
+    stateEl.textContent = cleared ? "s\u1EBD xo\xE1 khi l\u01B0u" : has ? "\u0111\xE3 l\u01B0u token" : "ch\u01B0a c\xF3 token";
+    if (has) stateEl.classList.add("ok");
+    const url = document.createElement("div");
+    url.className = "key-url";
+    url.textContent = (provider.base_url || "") + (provider.key_env ? " \xB7 " + provider.key_env : "");
+    const input = document.createElement("input");
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.value = state.keyDrafts[provider.id] || "";
+    input.placeholder = has ? "d\xE1n token m\u1EDBi \u0111\u1EC3 thay\u2026" : "d\xE1n token\u2026";
+    input.addEventListener("input", () => {
+      state.keyDrafts[provider.id] = input.value;
+      if (input.value) {
+        state.keyClears.delete(provider.id);
+        if (provider.has_key) {
+          stateEl.textContent = "s\u1EBD c\u1EADp nh\u1EADt khi l\u01B0u";
+          stateEl.classList.add("ok");
+        }
+      } else if (provider.has_key && !state.keyClears.has(provider.id)) {
+        stateEl.textContent = "\u0111\xE3 l\u01B0u token";
+        stateEl.classList.add("ok");
+      }
+    });
+    row.append(name, stateEl, url, input);
+    if (provider.has_key) {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "key-clear";
+      clear.textContent = "Xo\xE1 token \u0111\xE3 l\u01B0u";
+      clear.addEventListener("click", () => {
+        state.keyClears.add(provider.id);
+        delete state.keyDrafts[provider.id];
+        input.value = "";
+        stateEl.textContent = "s\u1EBD xo\xE1 khi l\u01B0u";
+        stateEl.classList.remove("ok");
+      });
+      row.appendChild(clear);
+    }
+    els.keyList.appendChild(row);
+  }
+}
+function renderServerSettings() {
+  const data = state.serverSettings;
+  els.keyList.innerHTML = "";
+  els.settingsProvider.innerHTML = "";
+  if (!data) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "Backend ch\u01B0a h\u1ED7 tr\u1EE3 c\xE0i \u0111\u1EB7t server";
+    els.settingsProvider.appendChild(opt);
+    els.settingsModel.innerHTML = "";
+    els.settingsPath.textContent = "B\u1EA3n backend n\xE0y ch\u01B0a c\xF3 /api/settings. Ch\u1EC9 l\u01B0u \u0111\u01B0\u1EE3c c\u1EA5u h\xECnh k\u1EBFt n\u1ED1i tr\xEAn tr\xECnh duy\u1EC7t.";
+    return;
+  }
+  const auto = document.createElement("option");
+  auto.value = "";
+  auto.textContent = "T\u1EF1 \u0111\u1ED9ng (route " + (data.route || "coding-free") + ")";
+  els.settingsProvider.appendChild(auto);
+  const providers = Array.isArray(data.providers) ? data.providers : [];
+  for (const provider of providers) {
+    const opt = document.createElement("option");
+    opt.value = provider.id;
+    const flag = provider.needs_key ? provider.has_key ? " \u2022 \u0111\xE3 c\xF3 token" : " \u2022 c\u1EA7n token" : " \u2022 kh\xF4ng c\u1EA7n token";
+    opt.textContent = provider.id + flag;
+    els.settingsProvider.appendChild(opt);
+  }
+  els.settingsProvider.value = data.pinned ? data.provider || "" : "";
+  fillSettingsModels();
+  els.settingsApproval.value = data.approval || "full-auto";
+  els.settingsReasoning.checked = state.reasoning;
+  els.settingsStream.checked = data.stream !== false;
+  els.settingsPath.textContent = "Token l\u01B0u tr\xEAn server t\u1EA1i " + (data.settings_path || "settings.json") + " (kh\xF4ng hi\u1EC3n th\u1ECB l\u1EA1i sau khi l\u01B0u).";
+  renderKeyRows(providers);
+}
+async function loadServerSettings() {
+  try {
+    const payload = await api("/api/settings");
+    state.serverSettings = payload && payload.data || null;
+    state.serverSettingsOk = !!state.serverSettings;
+  } catch (err) {
+    state.serverSettings = null;
+    state.serverSettingsOk = false;
+    if (err.status !== 401 && err.status !== 404) {
+      console.warn("settings", err.message);
+    }
+  }
+  renderServerSettings();
+  return state.serverSettings;
+}
+async function saveServerSettings() {
+  if (!state.serverSettingsOk) return;
+  const body = {
+    provider: els.settingsProvider.value,
+    model: els.settingsModel.value,
+    approval: els.settingsApproval.value,
+    reasoning: els.settingsReasoning.checked,
+    stream: els.settingsStream.checked,
+    api_keys: {},
+    clear_api_keys: Array.from(state.keyClears)
+  };
+  for (const [provider, value] of Object.entries(state.keyDrafts)) {
+    if (value) body.api_keys[provider] = value;
+  }
+  const payload = await api("/api/settings", {
+    method: "POST",
+    body
+  });
+  state.serverSettings = payload && payload.data || state.serverSettings;
+  state.keyDrafts = {};
+  state.keyClears = /* @__PURE__ */ new Set();
+  applyReasoning(body.reasoning);
+  renderServerSettings();
+}
+
+// src/sse.ts
+function openSSE() {
+  if (state.sse) {
+    try {
+      state.sse.close();
+    } catch {
+    }
+    state.sse = null;
+  }
+  if (!window.EventSource) return;
+  let url;
+  try {
+    const u = new URL(apiUrl("/api/event"));
+    if (state.secret) u.searchParams.set("token", state.secret);
+    url = u.toString();
+  } catch {
+    return;
+  }
+  let source;
+  try {
+    source = new EventSource(url);
+  } catch {
+    return;
+  }
+  state.sse = source;
+  source.onopen = () => {
+    state.sseOk = true;
+    if (!state.busy) setBusy(false);
+  };
+  source.onerror = () => {
+    state.sseOk = false;
+    if (!state.busy) setBusy(false);
+  };
+  source.onmessage = (event) => {
+    let payload;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    const type = payload && payload.type;
+    const data = payload && payload.data || {};
+    if (type === "server.connected") {
+      state.sseOk = true;
+      if (!state.busy) setBusy(false);
+      return;
+    }
+    if (type === "assistant.delta") {
+      if (state.current && data.sessionID === state.current.id) {
+        if (data.kind === "content") {
+          state.live += data.text || "";
+          updateLiveNode();
+        } else if (data.kind === "reasoning") {
+          state.liveReasoning += data.text || "";
+          updateLiveNode();
+        }
+      }
+      return;
+    }
+    if (type === "approval.requested" && state.current && data.sessionID === state.current.id) {
+      const ok = window.confirm(
+        "Cho ph\xE9p " + String(data.action || "tool") + "?\n\n" + String(data.detail || "")
+      );
+      api(
+        "/api/session/" + encodeURIComponent(state.current.id) + "/permission/" + encodeURIComponent(String(data.id || "")) + "/reply",
+        { method: "POST", body: { approved: ok } }
+      ).catch((err) => toast("Tr\u1EA3 l\u1EDDi ph\xEA duy\u1EC7t l\u1ED7i: " + err.message, true));
+      return;
+    }
+    if (type === "form.requested" && state.current && data.sessionID === state.current.id) {
+      const options = Array.isArray(data.options) ? data.options : [];
+      const answer = window.prompt(
+        String(data.question || "Nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi"),
+        options.length ? options[0] : ""
+      );
+      if (answer !== null) {
+        api(
+          "/api/session/" + encodeURIComponent(state.current.id) + "/form/" + encodeURIComponent(String(data.id || "")) + "/reply",
+          { method: "POST", body: { answer } }
+        ).catch(
+          (err) => toast("G\u1EEDi c\xE2u tr\u1EA3 l\u1EDDi l\u1ED7i: " + err.message, true)
+        );
+      }
+      return;
+    }
+    if (type !== "session.updated") return;
+    if (state.current && data.sessionID === state.current.id) {
+      if (data.running) setBusy(true);
+      if (data.interrupt) {
+        state.stopping = true;
+        setBusy(true);
+      }
+      scheduleReload(120);
+    }
+    loadSessions();
+  };
+}
+function startPolling() {
+  if (state.pollTimer !== null) clearInterval(state.pollTimer);
+  state.pollTimer = window.setInterval(async () => {
+    if (document.hidden) return;
+    await loadSessions().catch(() => {
+    });
+    if (state.current && (state.busy || state.sseOk === false)) {
+      await reloadCurrent();
+    }
+  }, 2e3);
+}
+
+// src/theme.ts
+function applyTheme(theme) {
+  state.theme = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", state.theme);
+  localStorage.setItem("fh.theme", state.theme);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute(
+      "content",
+      state.theme === "light" ? "#f6f7f8" : "#0b0f14"
+    );
+  }
+  els.themeBtn.textContent = state.theme === "light" ? "\u263E N\u1EC1n t\u1ED1i" : "\u2600 N\u1EC1n s\xE1ng";
+}
+
+// src/main.ts
+async function boot() {
+  applyTheme(state.theme);
+  consumeUrlToken();
+  els.apiBase.value = state.base === location.origin ? "" : state.base;
+  els.apiBase.placeholder = location.origin;
+  els.apiSecret.value = state.secret;
+  els.defaultDir.value = state.defaultDir;
+  els.newDir.value = state.defaultDir;
+  renderMessages(true);
+  await loadInfo();
+  await Promise.all([loadModels(), loadAgents()]);
+  await loadSessions();
+  if (state.sessions.length) {
+    await openSession(state.sessions[0].id);
+  }
+  openSSE();
+  startPolling();
+}
+els.messages.addEventListener("scroll", () => {
+  state.stickBottom = isNearBottom();
+});
+els.send.addEventListener("click", sendPrompt);
+els.prompt.addEventListener("input", autosize);
+els.prompt.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    sendPrompt();
+  }
+});
+if (els.attachBtn && els.imageInput) {
+  els.attachBtn.addEventListener("click", () => els.imageInput.click());
+  els.imageInput.addEventListener("change", async () => {
+    if (els.imageInput.files?.length) {
+      await addImageFiles(els.imageInput.files);
+      els.imageInput.value = "";
+    }
+  });
+}
+els.stop.addEventListener("click", interrupt);
+els.rename.addEventListener("click", renameSession);
+els.remove.addEventListener("click", deleteSession);
+els.themeBtn.addEventListener(
+  "click",
+  () => applyTheme(state.theme === "light" ? "dark" : "light")
+);
+els.model.addEventListener("change", () => {
+  const model = currentModel();
+  if (model) setModel(model);
+});
+els.agent.addEventListener("change", () => setAgent(els.agent.value));
+byId("newBtn").addEventListener("click", () => {
+  els.newDir.value = state.current && state.current.location && state.current.location.directory || state.defaultDir || state.serverDir || "";
+  if (state.models.length && els.newModel.options.length) {
+    els.newModel.value = els.model.value || els.newModel.options[0].value;
+  }
+  els.newDialog.showModal();
+  window.setTimeout(() => els.newDir.focus(), 50);
+});
+byId("createBtn").addEventListener(
+  "click",
+  async (event) => {
+    event.preventDefault();
+    const directory = els.newDir.value.trim();
+    const modelValue = els.newModel.value || "";
+    const index = modelValue.indexOf("\0");
+    const model = index >= 0 ? {
+      providerID: modelValue.slice(0, index),
+      modelID: modelValue.slice(index + 1)
+    } : null;
+    els.newDialog.close();
+    try {
+      await createSession(directory, model);
+      closeSidebar();
+      toast("\u0110\xE3 t\u1EA1o phi\xEAn");
+      els.prompt.focus();
+    } catch (err) {
+      toast("T\u1EA1o phi\xEAn l\u1ED7i: " + err.message, true);
+    }
+  }
+);
+byId("newCancel").addEventListener(
+  "click",
+  () => els.newDialog.close()
+);
+byId("settingsBtn").addEventListener("click", async () => {
+  els.apiBase.value = state.base === location.origin ? "" : state.base;
+  els.apiSecret.value = state.secret;
+  els.defaultDir.value = state.defaultDir;
+  state.keyDrafts = {};
+  state.keyClears = /* @__PURE__ */ new Set();
+  document.querySelectorAll("#settingsDialog .tab").forEach((tab) => {
+    tab.classList.toggle("active", tab.dataset.tab === "conn");
+  });
+  document.querySelectorAll("#settingsDialog .tab-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.dataset.panel === "conn");
+  });
+  els.settingsDialog.showModal();
+  await loadServerSettings();
+});
+document.querySelectorAll("#settingsDialog .tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll("#settingsDialog .tab").forEach((item) => {
+      item.classList.toggle("active", item === tab);
+    });
+    document.querySelectorAll("#settingsDialog .tab-panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.dataset.panel === tab.dataset.tab);
+    });
+  });
+});
+els.settingsProvider.addEventListener("change", fillSettingsModels);
+els.settingsReasoning.addEventListener(
+  "change",
+  () => applyReasoning(els.settingsReasoning.checked)
+);
+byId("saveSettings").addEventListener(
+  "click",
+  async (event) => {
+    event.preventDefault();
+    const base = els.apiBase.value.trim() || location.origin;
+    const nextBase = base.replace(/\/+$/, "");
+    const nextSecret = els.apiSecret.value.trim();
+    const connectionChanged = nextBase !== state.base || nextSecret !== state.secret;
+    state.base = nextBase;
+    state.secret = nextSecret;
+    state.defaultDir = els.defaultDir.value.trim();
+    localStorage.setItem("fh.api", state.base);
+    localStorage.setItem("fh.secret", state.secret);
+    localStorage.setItem("fh.dir", state.defaultDir);
+    let saved = false;
+    try {
+      await saveServerSettings();
+      saved = true;
+    } catch (err) {
+      toast("L\u01B0u c\xE0i \u0111\u1EB7t AI l\u1ED7i: " + err.message, true);
+      return;
+    }
+    els.settingsDialog.close();
+    toast(saved ? "\u0110\xE3 l\u01B0u c\xE0i \u0111\u1EB7t" : "\u0110\xE3 l\u01B0u k\u1EBFt n\u1ED1i");
+    if (connectionChanged) {
+      state.current = null;
+      state.messages = [];
+      state.live = "";
+      if (state.reloadTimer !== null) clearTimeout(state.reloadTimer);
+      openSSE();
+      await Promise.all([loadModels(), loadAgents(), loadInfo()]);
+      await loadSessions();
+      if (state.sessions.length) await openSession(state.sessions[0].id);
+      else renderMessages(true);
+    }
+  }
+);
+byId("settingsCancel").addEventListener("click", () => {
+  els.settingsDialog.close();
+  applyReasoning(localStorage.getItem("fh.reasoning") !== "0");
+});
+byId("refreshBtn").addEventListener("click", async () => {
+  await loadSessions();
+  if (state.current) await reloadCurrent();
+  toast("\u0110\xE3 t\u1EA3i l\u1EA1i");
+});
+byId("menuBtn").addEventListener("click", () => {
+  if (els.sidebar.classList.contains("open")) closeSidebar();
+  else openSidebar();
+});
+if (els.overlay) {
+  els.overlay.addEventListener("click", closeSidebar);
+}
+els.messages.addEventListener("click", (event) => {
+  if (event.target === els.messages) closeSidebar();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    loadSessions();
+    if (state.current) scheduleReload(0);
+  }
+});
+boot().catch((err) => {
+  setStatusOff(err);
+  toast("Kh\xF4ng k\u1EBFt n\u1ED1i \u0111\u01B0\u1EE3c backend: " + err.message, true);
+});

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/free-agent-harness/event.schema.json",
+  "title": "HarnessEvent",
+  "type": "object",
+  "required": ["seq", "ts", "type"],
+  "properties": {
+    "seq": {"type": "integer", "minimum": 1},
+    "ts": {"type": "string", "format": "date-time"},
+    "type": {
+      "type": "string",
+      "enum": [
+        "session.created",
+        "session.resumed",
+        "session.archived",
+        "user.message",
+        "assistant.message",
+        "assistant.delta",
+        "assistant.reasoning",
+        "tool.call",
+        "tool.result",
+        "approval.requested",
+        "approval.decided",
+        "form.requested",
+        "form.decided",
+        "provider.selected",
+        "provider.fallback",
+        "provider.error",
+        "usage",
+        "context.compacted",
+        "turn.done",
+        "turn.aborted",
+        "error"
+      ]
+    },
+    "data": {"type": "object"},
+    "session_id": {"type": "string"},
+    "parent_seq": {"type": ["integer", "null"]}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "provider": {"type": "string"},
+        "model": {"type": "string"},
+        "input_tokens": {"type": "integer", "minimum": 0},
+        "output_tokens": {"type": "integer", "minimum": 0},
+        "cached_tokens": {"type": "integer", "minimum": 0},
+        "reasoning_tokens": {"type": "integer", "minimum": 0},
+        "requests": {"type": "integer", "minimum": 0},
+        "est_cost_usd": {"type": "number", "minimum": 0}
+      }
+    }
+  }
+}
