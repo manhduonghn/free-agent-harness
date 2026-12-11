@@ -235,15 +235,24 @@ impl ToolRuntime {
         };
         let duration_ms = started.elapsed().as_millis() as u64;
         match result {
-            Ok(output) => ToolResult {
-                exit_code: if name == "bash" {
+            Ok(output) => {
+                let exit_code = if name == "bash" {
                     parse_exit_code(&output)
                 } else {
                     None
-                },
-                duration_ms,
-                ..ToolResult::ok(output)
-            },
+                };
+                // Shell exit code != 0 là thất bại để model/verify quyết định bước tiếp.
+                let ok = match exit_code {
+                    Some(code) => code == 0,
+                    None => true,
+                };
+                ToolResult {
+                    ok,
+                    output,
+                    duration_ms,
+                    exit_code,
+                }
+            }
             Err(message) => ToolResult {
                 duration_ms,
                 ..ToolResult::error(message)
@@ -1634,8 +1643,9 @@ mod tests {
         assert!(blocked.output.contains("bị chặn"), "{}", blocked.output);
 
         let failed = tools.execute("bash", &args(&[("command", s("exit 3"))]));
-        assert!(failed.ok, "exit code khác 0 vẫn là kết quả hợp lệ");
+        assert!(!failed.ok, "exit code khác 0 phải được coi là thất bại");
         assert!(failed.output.contains("[exit 3]"), "{}", failed.output);
+        assert!(failed.content().starts_with("ERROR:"), "{}", failed.content());
         assert_eq!(failed.exit_code, Some(3));
     }
 
