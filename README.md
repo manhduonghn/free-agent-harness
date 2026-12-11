@@ -57,6 +57,35 @@ Mở dòng `link` in ra (dạng `http://127.0.0.1:8787/?token=...`) là vào th�
 
 Gói release gồm binary `harness-host` (single binary).
 
+### Cài thư viện/công cụ (tuỳ chọn)
+
+Harness là binary Rust tự chứa, nhưng để gọi provider qua TLS và để agent build/test
+repo, máy cần vài công cụ hệ thống. Script `scripts/install-deps.sh` cài giúp:
+
+```bash
+# runtime tối thiểu: git, tar, unzip, openssl/CA, curl hoặc wget
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/scripts/install-deps.sh | bash
+
+# thêm Rust, Node.js, Go, Python, build tools và ripgrep
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/scripts/install-deps.sh \
+  | bash -s -- --full
+
+# xem trước lệnh sẽ chạy, hoặc chỉ kiểm tra máy đã đủ chưa
+bash scripts/install-deps.sh --dry-run --full
+bash scripts/install-deps.sh --check --full
+```
+
+Hoặc thêm `--with-deps` khi cài binary:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh \
+  | bash -s -- --with-deps
+```
+
+Script tự nhận diện `pkg` (Termux), `apt-get`, `dnf`, `pacman`, `apk`, `zypper`,
+`brew`; không cần root trên Termux, dùng `sudo`/`doas` ở nơi khác. Script **không**
+cài sandbox OS (bubblewrap/namespace); đó vẫn là việc cấu hình riêng.
+
 ### Pre-release (mỗi commit)
 
 Mỗi commit lên `main` được build và phát hành rolling pre-release tại:

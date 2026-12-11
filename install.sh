@@ -18,7 +18,8 @@
 #   -h, --help        trợ giúp
 #
 # Biến môi trường tương đương: HARNESS_INSTALL_DIR, HARNESS_VERSION,
-# HARNESS_NO_START=1, HARNESS_PORT (port khi tự chạy), HARNESS_REPO.
+# HARNESS_NO_START=1, HARNESS_WITH_DEPS=1, HARNESS_PORT (port khi tự chạy),
+# HARNESS_REPO.
 
 set -euo pipefail
 
@@ -28,9 +29,13 @@ INSTALL_DIR="${HARNESS_INSTALL_DIR:-}"
 PORT="${HARNESS_PORT:-}"
 ROOT=""
 START=1
+DEPS=0
 
 if [ "${HARNESS_NO_START:-0}" = "1" ]; then
     START=0
+fi
+if [ "${HARNESS_WITH_DEPS:-0}" = "1" ]; then
+    DEPS=1
 fi
 
 if [ -t 1 ]; then
@@ -62,9 +67,10 @@ usage() {
 Cài harness (Android/Termux, Linux x86_64/arm64).
 
 Dùng:
-  install.sh [--no-start] [--dir DIR] [--workspace DIR] [--version TAG]
+  install.sh [--no-start] [--with-deps] [--dir DIR] [--workspace DIR] [--version TAG]
 
   --no-start        chỉ cài binary, không chạy server
+  --with-deps       cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)
   --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
@@ -88,6 +94,12 @@ while [ "$#" -gt 0 ]; do
             ;;
         --start)
             START=1
+            ;;
+        --with-deps | --deps)
+            DEPS=1
+            ;;
+        --no-deps)
+            DEPS=0
             ;;
         --dir)
             [ "$#" -ge 2 ] || die "--dir cần giá trị"
@@ -445,6 +457,23 @@ case ":${PATH:-}:" in
         warn "$install_dir chưa có trong PATH; dùng trực tiếp: $target"
         ;;
 esac
+
+# -- thư viện/công cụ phụ thuộc (tuỳ chọn) ------------------------------
+
+if [ "$DEPS" = "1" ]; then
+    deps_url="https://raw.githubusercontent.com/$REPO/main/scripts/install-deps.sh"
+    deps_script="$tmp/install-deps.sh"
+    say ""
+    say "Đang cài thư viện/công cụ cho harness..."
+    if fetch_file "$deps_url" "$deps_script" 2>/dev/null; then
+        # Không truyền stdin để script con không đọc nhầm phần còn lại của pipe.
+        bash "$deps_script" --yes </dev/null \
+            || warn "cài phụ thuộc chưa hoàn tất; xem hướng dẫn ở trên rồi chạy lại."
+    else
+        warn "không tải được $deps_url"
+        warn "chạy thủ công: curl -fsSL $deps_url | bash"
+    fi
+fi
 
 if [ -z "$ROOT" ]; then
     ROOT="$PWD"

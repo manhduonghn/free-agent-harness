@@ -104,4 +104,5 @@ Một phiên bản dùng được (MVP) khi:
 - [ ] Tool call sai schema được repair hoặc trả lỗi cho model, không crash.
 - [ ] Fallback khi provider 429/5xx.
 - [x] Session replay được từ event log (`harness replay`).
+- [x] Có script cài phụ thuộc runtime/dev cho Termux, Linux và macOS (`scripts/install-deps.sh`).
 - [x] Không rò secret vào prompt/log (redact trước provider + event log; `mode = "fail"` chặn gửi).

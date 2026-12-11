@@ -31,10 +31,34 @@ Tùy chọn:
 ... | bash -s -- --version v0.1.5
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
+# cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)
+... | bash -s -- --with-deps
 ```
 
 Nếu máy chưa có `curl`/`wget`, script thử sửa bằng package manager có mặt
 (`pkg`, `apt-get`, `dnf`, `pacman`, `apk`, `brew`), không mặc định chỉ Termux.
+
+### Thư viện/công cụ cho agent
+
+`install.sh` chỉ cài binary. Muốn agent cài/build/test được repo, cài thêm phụ
+thuộc bằng script riêng:
+
+```bash
+# runtime tối thiểu (đủ chạy harness + gọi model)
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/scripts/install-deps.sh | bash
+
+# đầy đủ: Rust, Node.js, Go, Python, build tools, ripgrep
+curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/scripts/install-deps.sh \
+  | bash -s -- --full
+
+# chỉ kiểm tra / xem trước
+bash scripts/install-deps.sh --check --full
+bash scripts/install-deps.sh --dry-run --full
+```
+
+Script nhận diện `pkg` (Termux), `apt-get`, `dnf`, `pacman`, `apk`, `zypper`,
+`brew`; chỉ cài gói còn thiếu, không cần root trên Termux. Nếu không có package
+manager, script vẫn kiểm tra công cụ hiện có và in lệnh cài thủ công.
 
 Cập nhật lên bản mới: chạy lại đúng lệnh cài hoặc `harness update`. Gỡ:
 `rm "$PREFIX/bin/harness"` (hoặc `rm ~/.local/bin/harness` trên Linux).

@@ -204,5 +204,11 @@
   từ chối mọi symlink; `true` chỉ cho symlink còn nằm trong workspace.
 - Còn thiếu: sandbox OS thật (bubblewrap/namespace), lock chống hai process ghi
   cùng session, usage khớp provider, checkpoint cho thay đổi từ `bash`.
+- `scripts/install-deps.sh` tách khỏi `install.sh`: mặc định chỉ runtime
+  (git/curl hoặc wget/openssl/CA/tar/unzip), `--full` thêm Rust/Node/Go/Python/
+  build tools/ripgrep; `--check` và `--dry-run` không cài gì. Script map gói theo
+  `pkg`/`apt-get`/`dnf`/`pacman`/`apk`/`zypper`/`brew`, không cần sudo trên
+  Termux, và báo rõ khi máy không có package manager. `install.sh --with-deps`
+  tải script này từ nhánh `main`.
 - Số test đúng tại thời điểm này: **109**. Lệnh:
   `cd rust && CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$PWD/scripts/android-linker.sh" PREFIX="$PREFIX" cargo test --workspace`.

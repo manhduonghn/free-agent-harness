@@ -118,6 +118,20 @@
         "Rollback thủ công với checkpoint giả khôi phục đúng nội dung cũ và đánh dấu [đã rollback]."
       ],
       "outcome": "Các lỗ hổng P0/P1 đã xử lý; còn thiếu sandbox OS thật, lock chống ghi song song cùng session, usage khớp provider và checkpoint cho thay đổi từ bash."
+    },
+    {
+      "id": "cell-2026-12-11-005",
+      "created_at": "2026-12-11",
+      "problem": "install.sh chỉ cài binary, không cài thư viện/công cụ để harness gọi TLS và để agent build/test repo; người dùng phải tự đoán gói theo từng distro.",
+      "hypothesis": "Tách script phụ thuộc idempotent, tự nhận diện package manager và chỉ cài gói còn thiếu sẽ giảm lỗi môi trường mà không phình install.sh.",
+      "action": "Thêm scripts/install-deps.sh (minimal/full/--check/--dry-run/--no-sudo/--no-update/--doctor), nối install.sh --with-deps, cập nhật README/docs và CI syntax check.",
+      "evidence": [
+        "bash -n install.sh và scripts/install-deps.sh sạch.",
+        "--dry-run --full in đúng gói/lệnh cho pkg, apt-get, dnf, pacman, apk, zypper, brew với package manager giả.",
+        "--check --full trả 0 khi đủ tool, 1 khi thiếu.",
+        "Máy OpenCode Android không có package manager: script báo rõ và liệt kê lệnh cài thủ công thay vì cài bừa."
+      ],
+      "outcome": "Có script dùng được trên Termux/Linux/macOS; chưa chạy cài thật trên distro thật, mới kiểm chứng bằng dry-run và package manager giả."
     }
   ]
 }

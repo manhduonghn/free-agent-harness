@@ -42,7 +42,13 @@ jobs:
       - name: Build UI into harness-host
         run: cargo build --release --manifest-path rust/Cargo.toml --bin harness-host
       - name: Install script syntax
-        run: bash -n install.sh
+        run: |
+          bash -n install.sh
+          bash -n scripts/install-deps.sh
+      - name: Dependency installer plan (dry-run)
+        run: |
+          bash scripts/install-deps.sh --dry-run
+          bash scripts/install-deps.sh --dry-run --full
 
   android-arm64:
     name: Android arm64 (build harness-host)
