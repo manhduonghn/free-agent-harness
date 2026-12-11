@@ -91,6 +91,19 @@
         "Chỉ coi curl hỏng khi curl thường thất bại, tránh update nhầm khi curl sạch lỗi do môi trường cần LD_LIBRARY_PATH."
       ],
       "outcome": "Đang chờ CI xác nhận build/test; nếu xanh sẽ phát hành v0.1.4 kèm asset linux-aarch64."
+    },
+    {
+      "id": "cell-2026-12-11-003",
+      "created_at": "2026-12-11",
+      "problem": "Trên Termux thật, cả curl lẫn curl sạch LD_LIBRARY_PATH đều chết vì `SSL_set_quic_tls_early_data_enabled` trong libcurl.so, openssl không cài; harness không còn transport nào để tự update.",
+      "hypothesis": "libcurl cần libssl mới hơn; Termux apt/pkg dùng libgnutls nên vẫn tải được gói dù curl hỏng. Cho `harness repair` tự chạy package manager để nâng openssl/curl sẽ phá vòng lặp.",
+      "action": "Thêm `http::repair_packages` (pkg/apt-get/dnf/pacman/apk/brew, update chỉ mục best-effort, cài openssl trước curl, HARNESS_REPAIR_CMD), nối vào `repair` với `--no-packages`; sửa hint theo lỗi libcurl/libssl; sửa install.sh dùng `pkg install openssl curl`; test unit + fake PATH E2E; phát hành v0.1.5.",
+      "evidence": [
+        "Fake PATH (curl hỏng, không openssl) + fake pkg: repair chạy `pkg update -y` rồi `pkg install -y openssl curl`, re-probe thấy curl HTTP 200, exit 0.",
+        "HARNESS_REPAIR_CMD không tạo transport mới: repair in lại lỗi, gợi ý libssl, exit 1.",
+        "CI 48761137894 success (unit test + Android arm64); pre-release tải và chạy được trên máy Android arm64."
+      ],
+      "outcome": "v0.1.5 có `harness repair` tự sửa gói; người dùng Termux đang lỗi chỉ cần chạy `pkg install openssl curl` (hoặc nâng cấp lên v0.1.5 rồi `harness repair`)."
     }
   ]
 }
