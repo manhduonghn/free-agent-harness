@@ -27,7 +27,7 @@ Tùy chọn:
 # cài pre-release mới nhất của main
 ... | bash -s -- --version pre-release
 # cài bản stable cụ thể
-... | bash -s -- --version v0.1.1
+... | bash -s -- --version v0.1.2
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 ```

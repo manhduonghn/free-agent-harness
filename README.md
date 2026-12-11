@@ -79,7 +79,7 @@ curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main
   | bash -s -- --version pre-release
 ```
 
-Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.1`).
+Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.2`).
 
 CLI:
 
