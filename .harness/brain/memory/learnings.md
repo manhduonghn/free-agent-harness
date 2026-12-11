@@ -137,3 +137,6 @@
   còn lỗi transport chỉ in gợi ý.
 - Chẩn đoán `curl --version` không phát hiện lỗi linker xảy ra lúc exec HTTPS;
   `doctor --network` phải gửi request thật.
+- Trên Android, install.sh cũng phải thử `env -u LD_LIBRARY_PATH -u LD_PRELOAD curl`
+  trước khi chạy package manager: lỗi linker thường chỉ do biến môi trường, sửa
+  package là không cần thiết và có thể làm hỏng thêm môi trường.
