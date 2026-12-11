@@ -122,3 +122,8 @@
 - `harness update` không nên gọi curl/wget bên ngoài; dùng chính transport của
   harness (`http::detect()`) để tải `install.sh`, nhờ đó update vẫn chạy khi curl
   hỏng nhưng openssl còn tốt.
+- Trên Android, `curl` trong shell có thể là function `LD_LIBRARY_PATH= command curl`,
+  còn tiến trình harness thừa hưởng `LD_LIBRARY_PATH=$PREFIX/lib` nên gọi
+  `/system/bin/curl` sẽ chết linker. Vì vậy luôn thử thêm một CurlTransport
+  `clean_env` (bỏ `LD_LIBRARY_PATH`/`LD_PRELOAD`) và không loại transport khỏi
+  chuỗi chỉ vì `--version` lỗi.

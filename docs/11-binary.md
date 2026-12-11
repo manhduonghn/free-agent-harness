@@ -27,7 +27,7 @@ Tùy chọn:
 # cài pre-release mới nhất của main
 ... | bash -s -- --version pre-release
 # cài bản stable cụ thể
-... | bash -s -- --version v0.1.2
+... | bash -s -- --version v0.1.3
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 ```
@@ -162,8 +162,9 @@ cannot locate symbol "SSL_set_quic_tls_early_data_enabled" referenced by ".../li
 ```
 
 thì `curl` của Termux đang lệch phiên bản với `libssl`/`libcurl`. Harness tự
-chuyển sang `openssl s_client` khi curl không chạy được. Nếu vẫn lỗi, cài hoặc
-nâng cấp rồi thử lại:
+chuyển sang `openssl s_client` khi curl không chạy được, và bỏ
+`LD_LIBRARY_PATH`/`LD_PRELOAD` khi gọi curl/openssl để tránh lấy nhầm thư viện
+của môi trường khác. Nếu vẫn lỗi, cài hoặc nâng cấp rồi thử lại:
 
 ```bash
 pkg upgrade

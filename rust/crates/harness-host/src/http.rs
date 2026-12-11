@@ -453,6 +453,9 @@ impl Transport for TcpTransport {
 pub struct CurlTransport {
     pub program: String,
     pub timeout: Duration,
+    /// Bỏ `LD_LIBRARY_PATH`/`LD_PRELOAD` khi chạy curl. Trên Android/Termux,
+    /// biến này trỏ vào lib Termux có thể làm `/system/bin/curl` không link được.
+    pub clean_env: bool,
 }
 
 impl Default for CurlTransport {
@@ -460,13 +463,31 @@ impl Default for CurlTransport {
         Self {
             program: std::env::var("HARNESS_CURL").unwrap_or_else(|_| "curl".to_string()),
             timeout: Duration::from_secs(180),
+            clean_env: false,
         }
     }
 }
 
 impl CurlTransport {
+    /// Bản curl chạy với môi trường linker sạch (dùng khi curl mặc định hỏng).
+    pub fn clean() -> Self {
+        Self {
+            clean_env: true,
+            ..Self::default()
+        }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program);
+        if self.clean_env {
+            command.env_remove("LD_LIBRARY_PATH");
+            command.env_remove("LD_PRELOAD");
+        }
+        command
+    }
+
     pub fn available(&self) -> bool {
-        Command::new(&self.program)
+        self.command()
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -477,7 +498,7 @@ impl CurlTransport {
 
     fn build(&self, request: &Request) -> Command {
         let timeout = request.timeout.unwrap_or(self.timeout);
-        let mut command = Command::new(&self.program);
+        let mut command = self.command();
         command
             .arg("-sS")
             .arg("--no-buffer")
@@ -613,6 +634,8 @@ impl Default for OpenSslTransport {
 impl OpenSslTransport {
     pub fn available(&self) -> bool {
         Command::new(&self.program)
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("LD_PRELOAD")
             .arg("version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -624,6 +647,8 @@ impl OpenSslTransport {
     fn build(&self, url: &Url) -> Command {
         let mut command = Command::new(&self.program);
         command
+            .env_remove("LD_LIBRARY_PATH")
+            .env_remove("LD_PRELOAD")
             .arg("s_client")
             .arg("-quiet")
             .arg("-verify_return_error")
@@ -900,24 +925,26 @@ pub fn detect() -> (Arc<dyn Transport>, &'static str) {
     }
 
     let curl = CurlTransport::default();
+    let curl_clean = CurlTransport::clean();
     let openssl = OpenSslTransport::default();
     let has_curl = curl.available();
+    let has_curl_clean = curl_clean.available();
     let has_openssl = openssl.available();
 
-    let mut transports: Vec<Arc<dyn Transport>> = Vec::new();
-    if has_curl {
-        transports.push(Arc::new(curl));
-    }
-    if has_openssl {
-        transports.push(Arc::new(openssl));
-    }
-    transports.push(Arc::new(TcpTransport::default()));
+    // Luôn đưa vào chuỗi, kể cả khi `--version` lỗi: quyết định đúng phải dựa
+    // trên request thật, vì curl có thể qua `--version` nhưng hỏng khi gọi.
+    let transports: Vec<Arc<dyn Transport>> = vec![
+        Arc::new(curl),
+        Arc::new(curl_clean),
+        Arc::new(openssl),
+        Arc::new(TcpTransport::default()),
+    ];
 
-    let name = match (has_curl, has_openssl) {
+    let name = match (has_curl || has_curl_clean, has_openssl) {
         (true, true) => "auto (curl → openssl → tcp)",
         (true, false) => "auto (curl → tcp)",
         (false, true) => "auto (openssl → tcp)",
-        (false, false) => "tcp (không thấy curl/openssl, chỉ gọi được http://)",
+        (false, false) => "auto (thử curl/openssl khi gọi)",
     };
     (Arc::new(FallbackTransport::new(transports)), name)
 }
