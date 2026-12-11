@@ -1916,7 +1916,7 @@ pub fn redact_secrets(text: &str) -> (String, usize) {
     }
 
     if ranges.is_empty() {
-        return (text.to_string(), 0);
+        return crate::secret::redact_custom(text);
     }
     ranges.sort_by_key(|(start, _, _)| *start);
     let mut merged: Vec<(usize, usize, &'static str)> = Vec::new();
@@ -1943,7 +1943,8 @@ pub fn redact_secrets(text: &str) -> (String, usize) {
     if cursor < text.len() {
         out.push_str(&text[cursor..]);
     }
-    (out, count)
+    let (out, custom) = crate::secret::redact_custom(&out);
+    (out, count + custom)
 }
 
 #[cfg(test)]

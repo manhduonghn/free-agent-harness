@@ -104,6 +104,20 @@
         "CI 48761137894 success (unit test + Android arm64); pre-release tải và chạy được trên máy Android arm64."
       ],
       "outcome": "v0.1.5 có `harness repair` tự sửa gói; người dùng Termux đang lỗi chỉ cần chạy `pkg install openssl curl` (hoặc nâng cấp lên v0.1.5 rồi `harness repair`)."
+    },
+    {
+      "id": "cell-2026-12-11-004",
+      "created_at": "2026-12-11",
+      "problem": "Kiểm toán phát hiện nhiều khoá config chỉ nằm trong tài liệu, tool runtime thiếu validate/snapshot/rollback, và verify có thể bỏ qua thay đổi do bash.",
+      "hypothesis": "Làm cho từng lớp có kiểm chứng thật (schema tool, snapshot trước/sau từng lần gọi tool, checkpoint file, regex secret thuần std) và bắt doctor báo khoá chết sẽ giảm khoảng cách giữa tài liệu và hành vi.",
+      "action": "Thêm validate JSON Schema, write atomic + read-before-edit, process group, redaction; snapshot per-call; verify build-config guard; `harness replay`/`rollback`; thực thi tools.enabled/deny, sandbox.workspace/follow_symlinks, bash.network, task.max_depth/max_steps/parallel, secrets.patterns, logging.*; cập nhật docs.",
+      "evidence": [
+        "109 unit test pass trên Android arm64 với linker script của repo.",
+        "`harness doctor` báo 'mọi khoá đều được đọc' sau khi nối các khoá config vào code.",
+        "Test mới: network_command_detection_is_segment_aware, symlinks_are_rejected_by_default, write_and_edit_create_rollback_checkpoints, secret regex defaults, task_depth_limit_blocks_nested_task.",
+        "Rollback thủ công với checkpoint giả khôi phục đúng nội dung cũ và đánh dấu [đã rollback]."
+      ],
+      "outcome": "Các lỗ hổng P0/P1 đã xử lý; còn thiếu sandbox OS thật, lock chống ghi song song cùng session, usage khớp provider và checkpoint cho thay đổi từ bash."
     }
   ]
 }

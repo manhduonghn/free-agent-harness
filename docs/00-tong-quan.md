@@ -103,5 +103,5 @@ Một phiên bản dùng được (MVP) khi:
 - [ ] Path jail + approval mode hoạt động.
 - [ ] Tool call sai schema được repair hoặc trả lỗi cho model, không crash.
 - [ ] Fallback khi provider 429/5xx.
-- [ ] Session replay được từ event log.
-- [ ] Không rò secret vào prompt/log.
+- [x] Session replay được từ event log (`harness replay`).
+- [x] Không rò secret vào prompt/log (redact trước provider + event log; `mode = "fail"` chặn gửi).

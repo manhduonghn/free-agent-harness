@@ -53,6 +53,7 @@ struct State {
     records: Mutex<BTreeMap<String, Arc<LiveSession>>>,
     requests: Mutex<BTreeMap<String, PendingRequest>>,
     bus: Bus,
+    approval_timeout: Duration,
 }
 
 struct PendingRequest {
@@ -342,6 +343,7 @@ fn run_turn(state: &Arc<State>, live: &Arc<LiveSession>, session: &Session, job:
     {
         let approval_state = Arc::clone(state);
         let approval_live = Arc::clone(live);
+        tools.set_checkpoint(state.home.join("checkpoints"), session.id.clone());
         tools.set_approval(
             &approval,
             Some(Box::new(move |action: &str, detail: &str| {
@@ -549,7 +551,7 @@ impl State {
             );
         let _ = live.session.append(&requested, payload.clone());
         self.publish(&requested, payload.clone());
-        let deadline = Instant::now() + Duration::from_secs(600);
+        let deadline = Instant::now() + self.approval_timeout;
         let decision = loop {
             if cancel.load(Ordering::Relaxed) {
                 break None;
@@ -1010,6 +1012,14 @@ fn load_state(
         records: Mutex::new(records),
         requests: Mutex::new(BTreeMap::new()),
         bus: Bus::default(),
+        approval_timeout: Duration::from_secs(
+            crate::toml_lite::get_i64(
+                &crate::config::load_harness_table(),
+                "permissions.approval_timeout_s",
+                300,
+            )
+            .clamp(5, 3_600) as u64,
+        ),
     })
 }
 

@@ -10,6 +10,7 @@
 
 mod agent;
 mod brain;
+mod checkpoint;
 mod config;
 mod core;
 mod health;
@@ -18,6 +19,7 @@ mod json;
 mod memory;
 mod provider;
 mod router;
+mod secret;
 mod serve;
 mod session;
 mod toml_lite;
@@ -27,7 +29,7 @@ mod verify;
 use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use config::{Catalog, Settings};
@@ -76,6 +78,8 @@ fn run(args: &[String]) -> Result<u8, String> {
         "health" => cmd_health(&args[1..]),
         "memory" => cmd_memory(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
+        "replay" => cmd_replay(&args[1..]),
+        "rollback" | "undo" => cmd_rollback(&args[1..]),
         "repair" | "fix" => cmd_repair(&args[1..]),
         "serve" | "web" | "app" | "ui" | "chat" => cmd_serve(&args[1..]),
         "run" => cmd_run(&args[1..]),
@@ -626,8 +630,12 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
         Some(secret.unwrap_or_else(random_secret))
     };
     let mut settings = Settings::from_env()?;
-    if std::env::var("HARNESS_APPROVAL").is_err() {
-        settings.approval = "full-auto".to_string();
+    // Tôn trọng `[permissions].mode` (mặc định suggest). Trước đây serve ép
+    // full-auto khi thiếu HARNESS_APPROVAL, trái với config và tài liệu.
+    if let Ok(value) = std::env::var("HARNESS_APPROVAL") {
+        if matches!(value.as_str(), "plan" | "suggest" | "auto-edit" | "full-auto") {
+            settings.approval = value;
+        }
     }
     // -C thắng --root; nếu chỉ có --root thì dùng root làm workspace mặc định để
     // `serve --root DIR` chạy từ thư mục khác vẫn tạo được phiên.
@@ -646,6 +654,358 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
             root,
         },
     )?;
+    Ok(0)
+}
+
+/// Khoá config Rust thực sự đọc. Doctor dùng để cảnh báo các khoá còn "chết".
+fn unsupported_config_keys(table: &toml_lite::Table) -> Vec<String> {
+    const SUPPORTED: &[&str] = &[
+        "agent.max_steps",
+        "agent.max_wall_time_s",
+        "agent.max_requests_per_turn",
+        "agent.max_tokens_per_turn",
+        "agent.max_parallel_tools",
+        "agent.stream",
+        "context.compact_at",
+        "context.keep_recent_messages",
+        "context.max_tool_output_bytes",
+        "context.estimate_chars_per_token",
+        "context.safety_margin",
+        "memory.enabled",
+        "memory.path",
+        "memory.max_context_tokens",
+        "memory.prune_after_days",
+        "verify.enabled",
+        "verify.auto_run_tests",
+        "verify.require_diff_review",
+        "verify.max_repair_rounds",
+        "verify.repeat_tool_warn",
+        "verify.repeat_tool_stop",
+        "verify.no_progress_warn",
+        "verify.no_progress_stop",
+        "verify.auto_test_timeout_ms",
+        "verify.command",
+        "permissions.mode",
+        "permissions.approval_timeout_s",
+        "tools.read.enabled",
+        "tools.read.max_lines",
+        "tools.write.enabled",
+        "tools.write.max_bytes",
+        "tools.edit.enabled",
+        "tools.edit.require_read_before_edit",
+        "tools.glob.enabled",
+        "tools.glob.max_results",
+        "tools.grep.enabled",
+        "tools.grep.max_results",
+        "tools.ls.enabled",
+        "tools.task.enabled",
+        "tools.task.max_depth",
+        "tools.task.max_steps",
+        "tools.search.enabled",
+        "tools.search.endpoint",
+        "tools.search.max_results",
+        "tools.search.timeout_ms",
+        "tools.fetch.enabled",
+        "tools.fetch.max_bytes",
+        "tools.fetch.allow_private",
+        "tools.fetch.timeout_ms",
+        "tools.bash.enabled",
+        "tools.bash.timeout_ms",
+        "tools.bash.max_timeout_ms",
+        "tools.bash.max_output_bytes",
+        "tools.bash.deny",
+        "tools.bash.network",
+        "sandbox.workspace",
+        "sandbox.follow_symlinks",
+        "sandbox.deny_paths",
+        "secrets.mode",
+        "secrets.patterns",
+        "logging.level",
+        "logging.redact_secrets",
+        "logging.keep_blobs",
+    ];
+    let mut unknown: Vec<String> = table
+        .keys()
+        .filter(|key| !SUPPORTED.contains(&key.as_str()))
+        .cloned()
+        .collect();
+    unknown.sort();
+    unknown
+}
+
+fn cmd_replay(args: &[String]) -> Result<u8, String> {
+    let mut workdir: Option<PathBuf> = None;
+    let mut json_out = false;
+    let mut events_out = false;
+    let mut limit: usize = 40;
+    let mut id: Option<String> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-C" | "--workdir" | "--root" => {
+                workdir = Some(PathBuf::from(take_value(args, &mut index, "--workdir")?));
+            }
+            "--json" => {
+                json_out = true;
+                index += 1;
+            }
+            "--events" => {
+                events_out = true;
+                index += 1;
+            }
+            "-n" | "--limit" => {
+                let raw = take_value(args, &mut index, "--limit")?;
+                limit = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("--limit không phải số: {raw}"))?
+                    .clamp(1, 10_000);
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness-host replay [ID] [cờ]\n\
+                     \n\
+                     Dựng lại hội thoại từ event log JSONL của một phiên.\n\
+                     Không có ID: liệt kê phiên gần nhất.\n\
+                     \n\
+                     Cờ:\n\
+                       -C DIR          đổi workspace (không ảnh hưởng event log)\n\
+                       -n, --limit N   số message/event cuối (mặc định 40)\n\
+                       --events        in event thô thay vì message\n\
+                       --json          in JSON một dòng để máy đọc\n\
+                     \n\
+                     Đọc từ $HARNESS_HOME/sessions/."
+                );
+                return Ok(0);
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("cờ replay không hỗ trợ: {other}"));
+            }
+            other => {
+                id = Some(other.to_string());
+                index += 1;
+            }
+        }
+    }
+    let mut settings = Settings::from_env()?;
+    if let Some(dir) = workdir {
+        settings.workdir = dir;
+    }
+    let sessions_dir = settings.session_home.join("sessions");
+    let id = match id {
+        Some(value) => value,
+        None => {
+            let mut rows: Vec<(String, String, String)> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&sessions_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_dir() {
+                        continue;
+                    }
+                    let Ok(session) = crate::session::Session::load(&path) else {
+                        continue;
+                    };
+                    rows.push((
+                        session.created,
+                        session.id,
+                        session.workdir.display().to_string(),
+                    ));
+                }
+            }
+            rows.sort_by(|a, b| b.0.cmp(&a.0));
+            rows.truncate(limit);
+            if rows.is_empty() {
+                println!("(chưa có phiên nào trong {})", sessions_dir.display());
+                return Ok(0);
+            }
+            for (created, id, workdir) in rows {
+                println!("{id}  {created}  {workdir}");
+            }
+            println!("\nXem chi tiết: harness replay <ID>");
+            return Ok(0);
+        }
+    };
+    let directory = if Path::new(&id).is_dir() {
+        PathBuf::from(&id)
+    } else {
+        sessions_dir.join(&id)
+    };
+    let session = crate::session::Session::load(&directory)?;
+    if events_out {
+        let events = session.events();
+        let start = events.len().saturating_sub(limit);
+        if json_out {
+            println!(
+                "{}",
+                json::stringify(&Json::Arr(events[start..].to_vec()))
+            );
+        } else {
+            for event in &events[start..] {
+                println!("{}", json::stringify(event));
+            }
+        }
+        return Ok(0);
+    }
+    let messages = session.messages();
+    let start = messages.len().saturating_sub(limit);
+    if json_out {
+        println!(
+            "{}",
+            json::stringify(&Json::Arr(messages[start..].to_vec()))
+        );
+        return Ok(0);
+    }
+    println!(
+        "# {} · {} · {} message gần nhất\n",
+        session.id,
+        session.workdir.display(),
+        messages.len().saturating_sub(start)
+    );
+    for message in &messages[start..] {
+        let role = message.get("role").and_then(Json::as_str).unwrap_or("?");
+        if let Some(calls) = message.get("tool_calls").and_then(Json::as_arr) {
+            for call in calls {
+                let name = call
+                    .get("function")
+                    .and_then(|function| function.get("name"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("tool");
+                let args = call
+                    .get("function")
+                    .and_then(|function| function.get("arguments"))
+                    .and_then(Json::as_str)
+                    .unwrap_or("");
+                println!("[{role} -> {name}] {}", clip_text(args, 400));
+            }
+        }
+        let content = message
+            .get("content")
+            .and_then(Json::as_str)
+            .unwrap_or("")
+            .trim();
+        if !content.is_empty() {
+            println!("[{role}] {}", clip_text(content, 4_000));
+        }
+        println!();
+    }
+    Ok(0)
+}
+
+fn clip_text(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push_str(&format!("… ({} ký tự bị cắt)", text.chars().count() - limit));
+    out
+}
+
+fn cmd_rollback(args: &[String]) -> Result<u8, String> {
+    let mut session_id: Option<String> = None;
+    let mut limit: usize = 1;
+    let mut list_only = false;
+    let mut json_out = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--session" | "-s" => {
+                session_id = Some(take_value(args, &mut index, "--session")?);
+            }
+            "-n" | "--last" => {
+                let raw = take_value(args, &mut index, "--last")?;
+                limit = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("--last không phải số: {raw}"))?
+                    .clamp(1, 1_000);
+            }
+            "--list" => {
+                list_only = true;
+                index += 1;
+            }
+            "--json" => {
+                json_out = true;
+                index += 1;
+            }
+            "-h" | "--help" => {
+                println!(
+                    "harness-host rollback [cờ]\n\
+                     \n\
+                     Khôi phục file đã bị write/edit từ checkpoint của một phiên.\n\
+                     \n\
+                     Cờ:\n\
+                       -s, --session ID   phiên cần rollback (bắt buộc khi không --list)\n\
+                       -n, --last N       số checkpoint gần nhất cần khôi phục (mặc định 1)\n\
+                       --list             liệt kê checkpoint, không sửa file\n\
+                       --json             in JSON một dòng\n\
+                     \n\
+                     Checkpoint nằm trong $HARNESS_HOME/checkpoints/ và chỉ lưu file\n\
+                     bị tool write/edit ghi đè. Rollback chạy từ mới đến cũ."
+                );
+                return Ok(0);
+            }
+            other => return Err(format!("cờ rollback không hỗ trợ: {other}")),
+        }
+    }
+    let settings = Settings::from_env()?;
+    let store = settings.session_home.join("checkpoints");
+    if list_only {
+        let items = crate::checkpoint::list(&store, session_id.as_deref());
+        if json_out {
+            let rows: Vec<Json> = items
+                .iter()
+                .map(|info| {
+                    session::object(vec![
+                        ("id", Json::Str(info.id.clone())),
+                        ("session", Json::Str(info.session.clone())),
+                        (
+                            "created",
+                            Json::Str(session::iso_from_seconds(
+                                (info.created_ms / 1_000) as i64,
+                            )),
+                        ),
+                        ("files", Json::Num(info.files as f64)),
+                        ("restored", Json::Bool(info.restored)),
+                    ])
+                })
+                .collect();
+            println!("{}", json::stringify(&Json::Arr(rows)));
+        } else if items.is_empty() {
+            println!("(không có checkpoint trong {})", store.display());
+        } else {
+            for info in items {
+                println!(
+                    "{}  {}  {}  {} file{}",
+                    info.id,
+                    session::iso_from_seconds((info.created_ms / 1_000) as i64),
+                    info.session,
+                    info.files,
+                    if info.restored { "  [đã rollback]" } else { "" }
+                );
+            }
+        }
+        return Ok(0);
+    }
+    let Some(session_id) = session_id else {
+        return Err("thiếu --session ID (dùng --list để xem checkpoint)".to_string());
+    };
+    let (count, actions) = crate::checkpoint::restore(&store, &session_id, limit)?;
+    if json_out {
+        println!(
+            "{}",
+            json::stringify(&session::object(vec![
+                ("session", Json::Str(session_id)),
+                ("restored", Json::Num(count as f64)),
+                (
+                    "actions",
+                    Json::Arr(actions.into_iter().map(Json::Str).collect()),
+                ),
+            ]))
+        );
+    } else {
+        println!("đã rollback {count} checkpoint của `{session_id}`");
+        for action in actions {
+            println!("  - {action}");
+        }
+    }
     Ok(0)
 }
 
@@ -718,6 +1078,26 @@ fn cmd_doctor(args: &[String]) -> Result<u8, String> {
         );
     } else {
         println!("memory        : tắt");
+    }
+    let table = config::load_harness_table();
+    let unused = unsupported_config_keys(&table);
+    if unused.is_empty() {
+        println!("config        : mọi khoá đều được đọc");
+    } else {
+        println!("config        : {} khoá chưa được Rust đọc", unused.len());
+        for key in unused {
+            println!("  - {key}");
+        }
+    }
+    let invalid_patterns = crate::secret::invalid_patterns();
+    if !invalid_patterns.is_empty() {
+        println!(
+            "secrets       : {} pattern không hợp lệ (đã bỏ qua)",
+            invalid_patterns.len()
+        );
+        for pattern in invalid_patterns {
+            println!("  - {pattern}");
+        }
     }
     println!("{}", crate::brain::environment_report(&settings.workdir));
     let probe_url = env::var("HARNESS_CHECK_URL")
@@ -886,6 +1266,23 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
                 allow_paid = true;
                 index += 1;
             }
+            "--yes" | "--full-auto" => {
+                config.approval = "full-auto".to_string();
+                index += 1;
+            }
+            "--approval" => {
+                let value = take_value(args, &mut index, "--approval")?;
+                match value.as_str() {
+                    "plan" | "suggest" | "auto-edit" | "full-auto" => {
+                        config.approval = value
+                    }
+                    other => {
+                        return Err(format!(
+                            "--approval không hợp lệ: {other} (plan, suggest, auto-edit, full-auto)"
+                        ));
+                    }
+                }
+            }
             "--max-steps" => {
                 config.max_steps = take_value(args, &mut index, "--max-steps")?
                     .parse()
@@ -925,6 +1322,8 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
                        --max-steps N          giới hạn vòng lặp (mặc định 24)\n\
                        --agent build|plan     build (sửa file) hoặc plan (chỉ đọc, lập kế hoạch)\n\
                        --workdir DIR          workspace cho tool\n\
+                       --approval MODE        plan|suggest|auto-edit|full-auto (mặc định theo config)\n\
+                       --yes, --full-auto     cho phép ghi file và chạy shell không hỏi\n\
                        --allow-paid           cho phép model không có nhãn free\n\
                        --show-reasoning       in reasoning của model\n\
                        --verbose              in đầy đủ output tool\n\
@@ -984,6 +1383,9 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
         tools::ToolRuntime::new(&settings.workdir, shell_enabled).map_err(|err| err.to_string())?;
     if config.agent == "plan" {
         tools.set_approval("plan", None);
+        config.approval = "plan".to_string();
+    } else {
+        tools.set_approval(&config.approval, None);
     }
     let health = HealthStore::new(Some(settings.health_path.clone()));
     let mut router = router::Router::new(&settings, &catalog, health);
@@ -1006,6 +1408,10 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
     // Ghi session JSONL cho `run` (trước đây chỉ `serve` ghi).
     let session = session::Session::create(&settings.session_home, &settings.workdir, None)
         .map_err(|err| err.to_string())?;
+    tools.set_checkpoint(
+        settings.session_home.join("checkpoints"),
+        session.id.clone(),
+    );
     eprintln!("[run] session: {}", session.id);
 
     let stdout = io::stdout();
@@ -1249,6 +1655,8 @@ fn print_help() {
            harness health [--json] [--reset]\n\
            harness memory [từ khoá] [cờ]     xem/tìm/ghi/xoá trí nhớ L1–L3\n\
            harness doctor [-C DIR]          kiểm tra workspace + toolchain (+ --network)\n\
+           harness replay [ID] [cờ]         dựng lại hội thoại từ event log JSONL\n\
+           harness rollback --session ID   khôi phục file từ checkpoint write/edit\n\
            harness repair [--no-update]     chẩn đoán + tự sửa curl/openssl, tự update\n\
            harness update [--version vX]    cập nhật binary từ GitHub Releases\n\
            harness core [--json]             tự kiểm tra compute core (Rust)\n\

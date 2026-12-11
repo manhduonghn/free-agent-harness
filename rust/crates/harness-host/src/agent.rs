@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::json::{self, Json};
 use crate::memory::{MemoryConfig, MemoryStore};
@@ -19,6 +20,12 @@ use crate::verify::{ExecutionVerifier, VerificationIssue, VerifyConfig};
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
     pub max_steps: usize,
+    /// 0 = không giới hạn.
+    pub max_wall_time_s: u64,
+    /// 0 = không giới hạn.
+    pub max_requests_per_turn: u64,
+    /// 0 = không giới hạn.
+    pub max_tokens_per_turn: u64,
     pub stream: bool,
     pub tools: bool,
     pub show_reasoning: bool,
@@ -38,18 +45,31 @@ pub struct AgentConfig {
     pub compact_at: f64,
     pub keep_recent_messages: usize,
     pub chars_per_token: f64,
+    /// `[secrets].mode`: redact (mặc định) hoặc fail.
+    pub secrets_mode: String,
+    /// `[agent].max_parallel_tools`: số subagent `task` chạy song song tối đa.
+    pub max_parallel_tools: usize,
+    /// `[tools.task].max_depth`: độ sâu subagent tối đa.
+    pub task_max_depth: usize,
+    /// `[tools.task].max_steps`: trần số bước cho mỗi subagent.
+    pub task_max_steps: usize,
+    /// Độ sâu hiện tại của subagent (0 = agent gốc), không đọc từ config.
+    pub depth: usize,
 }
 
 impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             max_steps: 24,
+            max_wall_time_s: 0,
+            max_requests_per_turn: 0,
+            max_tokens_per_turn: 0,
             stream: true,
             tools: true,
             show_reasoning: false,
             verbose_tools: false,
             max_tool_chars: 24_000,
-            approval: "full-auto".to_string(),
+            approval: "suggest".to_string(),
             agent: "build".to_string(),
             verify: VerifyConfig::default(),
             memory: MemoryConfig::default(),
@@ -59,6 +79,11 @@ impl Default for AgentConfig {
             compact_at: 0.75,
             keep_recent_messages: 8,
             chars_per_token: 3.5,
+            secrets_mode: "redact".to_string(),
+            max_parallel_tools: 1,
+            task_max_depth: 1,
+            task_max_steps: 15,
+            depth: 0,
         }
     }
 }
@@ -70,6 +95,14 @@ impl AgentConfig {
         let table = crate::config::load_harness_table();
         config.max_steps =
             crate::toml_lite::get_i64(&table, "agent.max_steps", 24).clamp(1, 500) as usize;
+        config.max_wall_time_s =
+            crate::toml_lite::get_i64(&table, "agent.max_wall_time_s", 0).clamp(0, 86_400) as u64;
+        config.max_requests_per_turn =
+            crate::toml_lite::get_i64(&table, "agent.max_requests_per_turn", 0).clamp(0, 10_000)
+                as u64;
+        config.max_tokens_per_turn =
+            crate::toml_lite::get_i64(&table, "agent.max_tokens_per_turn", 0).clamp(0, 100_000_000)
+                as u64;
         config.stream = crate::toml_lite::get_bool(&table, "agent.stream", true);
         config.max_tool_chars =
             crate::toml_lite::get_i64(&table, "context.max_tool_output_bytes", 24_000)
@@ -83,6 +116,26 @@ impl AgentConfig {
             crate::toml_lite::get_f64(&table, "context.safety_margin", 0.05).clamp(0.0, 0.5);
         config.verify = VerifyConfig::load();
         config.memory = MemoryConfig::load();
+        // Trước đây key này bị bỏ qua nên CLI/serve luôn chạy full-auto dù
+        // config ghi `suggest`. Chỉ nhận giá trị hợp lệ.
+        let mode = crate::toml_lite::get_str(&table, "permissions.mode", "suggest");
+        config.approval = match mode.as_str() {
+            "plan" | "suggest" | "auto-edit" | "full-auto" => mode,
+            _ => "suggest".to_string(),
+        };
+        let secrets_mode = crate::toml_lite::get_str(&table, "secrets.mode", "redact");
+        config.secrets_mode = match secrets_mode.as_str() {
+            "fail" => "fail".to_string(),
+            _ => "redact".to_string(),
+        };
+        config.max_parallel_tools =
+            crate::toml_lite::get_i64(&table, "agent.max_parallel_tools", 1).clamp(1, 16) as usize;
+        config.task_max_depth =
+            crate::toml_lite::get_i64(&table, "tools.task.max_depth", 1).clamp(0, 8) as usize;
+        config.task_max_steps =
+            crate::toml_lite::get_i64(&table, "tools.task.max_steps", 15).clamp(1, 200) as usize;
+        config.verbose_tools =
+            crate::toml_lite::get_str(&table, "logging.level", "info").eq_ignore_ascii_case("debug");
         config
     }
 
@@ -158,8 +211,19 @@ pub fn run(
     };
     let mut verifier = ExecutionVerifier::new(&tools.root, &config.verify, &config.agent);
     verifier.begin_turn(prompt);
+    let started = Instant::now();
 
     for step in 1..=config.max_steps {
+        if config.max_wall_time_s > 0 && started.elapsed().as_secs() >= config.max_wall_time_s {
+            outcome.stopped = "max_wall_time".to_string();
+            break;
+        }
+        if config.max_requests_per_turn > 0
+            && outcome.requests as u64 >= config.max_requests_per_turn
+        {
+            outcome.stopped = "max_requests".to_string();
+            break;
+        }
         verifier.begin_step(step);
         if trim_context(&mut messages, config) > 0 {
             let _ = memory.remember_working_summary(&tools.root_display(), "");
@@ -168,8 +232,15 @@ pub fn run(
         let mut streamed = false;
         let result = {
             let out = &mut *out;
+            if config.secrets_mode == "fail" && messages.iter().any(contains_secret) {
+                return Err(
+                    "phát hiện secret trong prompt/lịch sử; [secrets].mode = \"fail\" nên không gửi provider"
+                        .to_string(),
+                );
+            }
+            let provider_messages = redact_messages(&messages);
             router.chat(
-                &messages,
+                &provider_messages,
                 tool_specs.as_ref(),
                 config.stream,
                 &mut |kind, chunk| match kind {
@@ -247,21 +318,17 @@ pub fn run(
 
         for call in &reply.tool_calls {
             outcome.tool_calls += 1;
-            let (args, parse_error) = match json::parse(&call.arguments) {
-                Ok(value @ Json::Obj(_)) => (value, None),
-                Ok(_) => (
-                    Json::object(),
-                    Some("arguments phải là JSON object".to_string()),
-                ),
-                Err(err) => (
-                    Json::object(),
-                    Some(format!("arguments không phải JSON: {err}")),
-                ),
-            };
+            let (args, parse_error) = parse_tool_arguments(&call.arguments);
             let result = match &parse_error {
                 Some(error) => crate::tools::ToolResult::error(error.clone()),
                 None => tools.execute(&call.name, &args),
             };
+            if parse_error.is_none() {
+                let changes = take_workspace_changes(&call.name, tools);
+                for issue in verifier.observe_fs_changes(&changes) {
+                    eprintln!("  [verify] {}", issue.message);
+                }
+            }
             for issue in verifier.observe_tool(&call.name, &args, &result) {
                 eprintln!("  [verify] {}", issue.message);
             }
@@ -279,7 +346,10 @@ pub fn run(
                     let _ = writeln!(out, "  {line}");
                 }
             }
-            let content = clamp_chars(&result.content(), config.max_tool_chars);
+            let content = session::wrap_tool_output(
+                &call.name,
+                &clamp_chars(&result.content(), config.max_tool_chars),
+            );
             messages.push(object(vec![
                 ("role", Json::Str("tool".to_string())),
                 ("tool_call_id", Json::Str(call.id.clone())),
@@ -367,6 +437,7 @@ pub fn run_session_with_content(
 
     let mut verifier = ExecutionVerifier::new(&tools.root, &config.verify, &config.agent);
     verifier.begin_turn(prompt);
+    verifier.restore_from_events(&session.events());
 
     let memory = MemoryStore::open(&config.memory);
     let _ = memory.sync_session(session);
@@ -414,9 +485,28 @@ pub fn run_session_with_content(
         }
     }
 
+    let started = Instant::now();
     for step in 1..=config.max_steps {
         if cancel.load(Ordering::Relaxed) {
             return abort_session(session, result, "cancelled", "người dùng đã dừng lượt");
+        }
+        if config.max_wall_time_s > 0 && started.elapsed().as_secs() >= config.max_wall_time_s {
+            return abort_session(
+                session,
+                result,
+                "max_wall_time",
+                "chạm giới hạn thời gian của lượt",
+            );
+        }
+        if config.max_requests_per_turn > 0
+            && result.requests as u64 >= config.max_requests_per_turn
+        {
+            return abort_session(
+                session,
+                result,
+                "max_requests",
+                "chạm giới hạn số request của lượt",
+            );
         }
         verifier.begin_step(step);
         let _ = memory.sync_session(session);
@@ -442,8 +532,17 @@ pub fn run_session_with_content(
             let _ = memory.remember_working_summary(&tools.root_display(), &session.id);
         }
         result.steps = step;
+        if config.secrets_mode == "fail" && messages.iter().any(contains_secret) {
+            return abort_session(
+                session,
+                result,
+                "secret",
+                "phát hiện secret trong prompt/lịch sử; [secrets].mode = \"fail\" nên không gửi provider",
+            );
+        }
+        let provider_messages = redact_messages(&messages);
         let choice = match router.chat(
-            &messages,
+            &provider_messages,
             tool_specs.as_ref(),
             config.stream,
             &mut |kind, chunk| {
@@ -584,17 +683,7 @@ pub fn run_session_with_content(
                     ("arguments", Json::Str(call.arguments.clone())),
                 ]),
             );
-            let (args, parse_error) = match json::parse(&call.arguments) {
-                Ok(value @ Json::Obj(_)) => (value, None),
-                Ok(_) => (
-                    Json::object(),
-                    Some("arguments phải là JSON object".to_string()),
-                ),
-                Err(err) => (
-                    Json::object(),
-                    Some(format!("arguments không phải JSON: {err}")),
-                ),
-            };
+            let (args, parse_error) = parse_tool_arguments(&call.arguments);
             let (tool_result, content) = match &parse_error {
                 Some(error) => (
                     crate::tools::ToolResult::error(error.clone()),
@@ -602,11 +691,27 @@ pub fn run_session_with_content(
                 ),
                 None => {
                     let output = if call.name == "task" {
-                        run_task_tool(&args, config, &result.provider, &result.model, &tools.root, cancel)
+                        if tools.tool_enabled("task") {
+                            run_task_tool(
+                                &args,
+                                config,
+                                &result.provider,
+                                &result.model,
+                                &tools.root,
+                                cancel,
+                            )
+                        } else {
+                            crate::tools::ToolResult::error(
+                                "tool `task` bị tắt trong config ([tools.task].enabled = false)",
+                            )
+                        }
                     } else {
                         tools.execute(&call.name, &args)
                     };
-                    let content = clamp_chars(&output.content(), config.max_tool_chars);
+                    let content = session::wrap_tool_output(
+                        &call.name,
+                        &clamp_chars(&output.content(), config.max_tool_chars),
+                    );
                     (output, content)
                 }
             };
@@ -628,6 +733,12 @@ pub fn run_session_with_content(
                 data.push(("error", Json::Str(tool_result.output.clone())));
             }
             let _ = session.append("tool.result", session::object(data));
+            let changes = if parse_error.is_none() {
+                take_workspace_changes(&call.name, tools)
+            } else {
+                Vec::new()
+            };
+            append_issues(session, &verifier.observe_fs_changes(&changes));
             append_issues(
                 session,
                 &verifier.observe_tool(&call.name, &args, &tool_result),
@@ -685,7 +796,7 @@ fn abort_session(
         ]),
     );
     result.outcome = match reason {
-        "cancelled" | "max_steps" => "aborted".to_string(),
+        "cancelled" | "max_steps" | "max_wall_time" | "max_requests" => "aborted".to_string(),
         "verify" => "verify".to_string(),
         _ => "failed".to_string(),
     };
@@ -699,6 +810,16 @@ struct AutoTest {
     exit_code: Option<i32>,
     output: String,
     issues: Vec<VerificationIssue>,
+}
+
+/// Lấy thay đổi workspace do tool vừa chạy. `bash` đã cập nhật sẵn trong
+/// runtime; `task` cần quét lại vì subagent dùng ToolRuntime riêng.
+fn take_workspace_changes(name: &str, tools: &mut ToolRuntime) -> Vec<String> {
+    match name {
+        "bash" => tools.take_fs_changes(),
+        "task" => tools.rescan_fs_changes(),
+        _ => Vec::new(),
+    }
 }
 
 /// Tự chạy lệnh kiểm chứng khi có thay đổi mới và đang ở chế độ full-auto.
@@ -908,6 +1029,12 @@ fn run_task_tool(
         Ok(v) => v,
         Err(err) => return crate::tools::ToolResult::error(err),
     };
+    if parent.depth >= parent.task_max_depth {
+        return crate::tools::ToolResult::error(format!(
+            "task vượt quá [tools.task].max_depth = {} (độ sâu hiện tại {})",
+            parent.task_max_depth, parent.depth
+        ));
+    }
     let mut settings = match crate::config::Settings::from_env() {
         Ok(s) => s,
         Err(err) => return crate::tools::ToolResult::error(err),
@@ -926,7 +1053,8 @@ fn run_task_tool(
         cfg.agent = spec.agent.clone();
         cfg.stream = false;
         cfg.tools = true;
-        cfg.max_steps = cfg.max_steps.min(12).max(1);
+        cfg.max_steps = cfg.max_steps.min(parent.task_max_steps).clamp(1, parent.task_max_steps.max(1));
+        cfg.depth = parent.depth + 1;
         cfg.verbose_tools = false;
         if cfg.agent == "plan" { cfg.approval = "plan".to_string(); }
         cfg.apply_model_budget(&settings.provider, &settings.model, catalog);
@@ -953,37 +1081,175 @@ fn run_task_tool(
     };
 
     let mut results: Vec<Json> = Vec::new();
-    if specs.len() <= 1 {
+    let parallel = parent.max_parallel_tools.max(1).min(specs.len().max(1));
+    if parallel <= 1 {
         for spec in specs {
             results.push(run_one(spec, &settings, &catalog));
         }
     } else {
-        std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for spec in specs {
-                let settings = &settings;
-                let catalog = &catalog;
-                handles.push(scope.spawn(move || run_one(spec, settings, catalog)));
-            }
-            for h in handles {
-                match h.join() {
-                    Ok(v) => results.push(v),
-                    Err(_) => results.push(object(vec![("ok", Json::Bool(false)), ("error", Json::Str("task thread panic".to_string()))])),
+        for chunk in specs.chunks(parallel) {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for spec in chunk {
+                    let settings = &settings;
+                    let catalog = &catalog;
+                    handles.push(scope.spawn(move || run_one(spec.clone(), settings, catalog)));
                 }
-            }
-        });
+                for h in handles {
+                    match h.join() {
+                        Ok(v) => results.push(v),
+                        Err(_) => results.push(object(vec!(
+                            ("ok", Json::Bool(false)),
+                            ("error", Json::Str("task thread panic".to_string()))
+                        ))),
+                    }
+                }
+            });
+        }
     }
     let ok = !results.is_empty() && results.iter().all(|r| r.get("ok").and_then(Json::as_bool).unwrap_or(false));
     let body = json::stringify(&object(vec![("ok", Json::Bool(ok)), ("results", Json::Arr(results))]));
     if ok { crate::tools::ToolResult::ok(body) } else { crate::tools::ToolResult { ok: false, output: body, duration_ms: 0, exit_code: None } }
 }
 
+/// Parse arguments của tool call, thử sửa các lỗi phổ biến của model
+/// (code fence, trailing comma) trước khi báo lỗi.
+fn parse_tool_arguments(raw: &str) -> (Json, Option<String>) {
+    let trimmed = raw.trim();
+    let mut candidates = vec![trimmed.to_string()];
+    if trimmed.starts_with("```") {
+        let mut repaired = trimmed.to_string();
+        if let Some(first_newline) = repaired.find('\n') {
+            repaired = repaired[first_newline + 1..].to_string();
+        }
+        if let Some(end) = repaired.rfind("```") {
+            repaired.truncate(end);
+        }
+        let repaired = repaired.trim().to_string();
+        candidates.push(repaired.clone());
+        if let Some(clean) = strip_trailing_commas(&repaired) {
+            if clean != repaired {
+                candidates.push(clean);
+            }
+        }
+    }
+    if let Some(clean) = strip_trailing_commas(trimmed) {
+        if clean != trimmed {
+            candidates.push(clean);
+        }
+    }
+    for candidate in candidates {
+        match json::parse(candidate.trim()) {
+            Ok(value @ Json::Obj(_)) => return (value, None),
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
+    }
+    match json::parse(raw) {
+        Ok(_) => (
+            Json::object(),
+            Some("arguments phải là JSON object".to_string()),
+        ),
+        Err(err) => (
+            Json::object(),
+            Some(format!("arguments không phải JSON: {err}")),
+        ),
+    }
+}
+
+/// Bỏ dấu phẩy trước `}`/`]` nhưng bỏ qua chuỗi JSON.
+fn strip_trailing_commas(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        let ch = bytes[index] as char;
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            index += 1;
+            continue;
+        }
+        if ch == ',' {
+            let mut lookahead = index + 1;
+            while lookahead < bytes.len() && (bytes[lookahead] as char).is_whitespace() {
+                lookahead += 1;
+            }
+            if lookahead < bytes.len() && matches!(bytes[lookahead] as char, '}' | ']') {
+                index += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        index += 1;
+    }
+    Some(out)
+}
+
 fn clamp_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }
-    let head: String = text.chars().take(limit).collect();
-    format!("{head}\n[tool output truncated for context]")
+    // Giữ cả đầu và cuối: lỗi test, panic và exit code thường nằm ở cuối.
+    let head_limit = limit.saturating_mul(70) / 100;
+    let tail_limit = limit.saturating_sub(head_limit);
+    let head: String = text.chars().take(head_limit).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(tail_limit)
+        .collect::<Vec<char>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!(
+        "{head}\n[tool output truncated: {} ký tự ở giữa]\n{tail}",
+        text.chars().count().saturating_sub(limit)
+    )
+}
+
+/// Bản sao message đã che secret trước khi gửi provider. Session log cũng
+/// được redact ở `Session::append`, nhưng content sống trong vòng lặp không
+/// đi qua đó.
+fn redact_messages(messages: &[Json]) -> Vec<Json> {
+    messages.iter().map(redact_json_strings).collect()
+}
+
+/// `[secrets].mode = "fail"`: không gửi prompt nếu phát hiện secret.
+fn contains_secret(value: &Json) -> bool {
+    match value {
+        Json::Str(text) => crate::memory::redact_secrets(text).1 > 0,
+        Json::Arr(items) => items.iter().any(contains_secret),
+        Json::Obj(map) => map.values().any(contains_secret),
+        _ => false,
+    }
+}
+
+fn redact_json_strings(value: &Json) -> Json {
+    match value {
+        Json::Str(text) => Json::Str(crate::memory::redact_secrets(text).0),
+        Json::Arr(items) => Json::Arr(items.iter().map(redact_json_strings).collect()),
+        Json::Obj(map) => Json::Obj(
+            map.iter()
+                .map(|(key, item)| (key.clone(), redact_json_strings(item)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 fn message_tokens(message: &Json, chars_per_token: f64) -> usize {
@@ -1117,11 +1383,27 @@ fn trim_context(messages: &mut Vec<Json>, config: &AgentConfig) -> usize {
     let old: Vec<Json> = messages.drain(1..split).collect();
     let dropped = old.len();
     let summary = summarize_for_compaction(&old, ((budget as f64 * chars_per_token * 0.25) as usize).clamp(600, 4000));
-    let summary_msg = object(vec![
-        ("role", Json::Str("system".to_string())),
-        ("content", Json::Str(summary)),
-    ]);
-    messages.insert(1, summary_msg);
+    // Gộp summary vào system prompt đầu tiên. Nhiều provider OpenAI-compatible
+    // từ chối hoặc bỏ qua message `system` nằm giữa lịch sử.
+    match messages.get_mut(0) {
+        Some(first) if first.get("role").and_then(Json::as_str) == Some("system") => {
+            let existing = first
+                .get("content")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_string();
+            first.insert("content", Json::Str(format!("{existing}\n\n{summary}")));
+        }
+        _ => {
+            messages.insert(
+                0,
+                object(vec![
+                    ("role", Json::Str("system".to_string())),
+                    ("content", Json::Str(summary)),
+                ]),
+            );
+        }
+    }
 
     // hard trim nếu vẫn vượt budget
     let mut total2: usize = messages.iter().map(|m| message_tokens(m, chars_per_token)).sum();
@@ -1164,6 +1446,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let tools = ToolRuntime::new(&root, false).unwrap();
+        let mut tools = tools;
+        // Test chạy không có kênh phê duyệt; đặt full-auto tường minh thay vì
+        // dựa vào default của config.
+        tools.set_approval("full-auto", None);
         let health =
             std::env::temp_dir().join(format!("harness-agent-{}-{name}.json", std::process::id()));
         let _ = std::fs::remove_file(&health);
@@ -1260,6 +1546,25 @@ mod tests {
         assert_eq!(printed.trim(), "Xin chào", "{printed}");
         assert_eq!(outcome.text, "Xin chào");
         let _ = std::fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
+    fn task_depth_limit_blocks_nested_task() {
+        let mut config = AgentConfig::default();
+        config.task_max_depth = 1;
+        config.depth = 1;
+        let args = crate::json::parse(r#"{"prompt":"x"}"#).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = run_task_tool(
+            &args,
+            &config,
+            "test",
+            "test",
+            std::path::Path::new("."),
+            &cancel,
+        );
+        assert!(!result.ok, "{}", result.output);
+        assert!(result.output.contains("max_depth"), "{}", result.output);
     }
 
     #[test]
@@ -1442,6 +1747,79 @@ mod tests {
     }
 
     #[test]
+    fn tracks_bash_edits_and_requires_verification() {
+        if !crate::verify::have_binary("sh") {
+            return;
+        }
+        let (mut tools, settings, catalog, transport) = setup("verify-bash-edit");
+        tools.allow_shell = true;
+        std::fs::write(tools.root.join("test_ok.sh"), "exit 0\n").unwrap();
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"c1","type":"function","function":{"name":"bash",
+            "arguments":"{\"command\":\"printf hi > out.txt\"}"}}]}}]}"#,
+        );
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"c2","type":"function","function":{"name":"read",
+            "arguments":"{\"path\":\"out.txt\"}"}}]}}]}"#,
+        );
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"đã xong"}}]}"#,
+        );
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"đã xong"}}]}"#,
+        );
+        let session =
+            crate::session::Session::create(&settings.session_home, &settings.workdir, None)
+                .unwrap();
+        let mut router = build_router(&settings, &catalog, transport);
+        let cancel = AtomicBool::new(false);
+        let outcome = run_session(
+            &mut router,
+            &mut tools,
+            &session,
+            "sửa bằng bash rồi kiểm chứng",
+            &AgentConfig {
+                stream: false,
+                approval: "full-auto".to_string(),
+                verify: crate::verify::VerifyConfig {
+                    verify_command: Some("sh test_ok.sh".to_string()),
+                    ..crate::verify::VerifyConfig::default()
+                },
+                ..AgentConfig::default()
+            },
+            &cancel,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            outcome.outcome, "succeeded",
+            "error={:?} steps={} requests={}",
+            outcome.error, outcome.steps, outcome.requests
+        );
+        assert_eq!(outcome.verified, Some(true));
+        let kinds: Vec<String> = session
+            .events()
+            .iter()
+            .filter_map(|event| event.get("type").and_then(Json::as_str))
+            .map(|kind| kind.to_string())
+            .collect();
+        assert!(
+            kinds.iter().any(|kind| kind == "verify.auto_test"),
+            "{kinds:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tools.root.join("out.txt")).unwrap(),
+            "hi"
+        );
+        let _ = std::fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
     fn marks_unverified_after_repair_rounds() {
         if !crate::verify::have_binary("sh") {
             return;
@@ -1487,5 +1865,24 @@ mod tests {
         );
         assert!(outcome.steps >= 3, "{}", outcome.steps);
         let _ = std::fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
+    fn repairs_fenced_tool_arguments_with_trailing_comma() {
+        let (args, error) =
+            parse_tool_arguments("```json\n{\"path\":\"a.txt\",\"content\":\"x\",}\n```");
+        assert_eq!(error, None);
+        assert_eq!(args.get("path").and_then(Json::as_str), Some("a.txt"));
+
+        let (_, error) = parse_tool_arguments("không phải json");
+        assert!(error.is_some());
+    }
+
+    #[test]
+    fn wraps_tool_output_as_untrusted() {
+        let wrapped = session::wrap_tool_output("read", "nội dung");
+        assert!(wrapped.contains("<tool_output source=\"read\" trust=\"untrusted\">"));
+        assert!(wrapped.contains("nội dung"));
+        assert!(wrapped.contains("</tool_output>"));
     }
 }

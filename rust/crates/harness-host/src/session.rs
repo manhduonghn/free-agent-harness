@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
@@ -148,7 +148,7 @@ impl Session {
             ("ts", Json::Str(iso_now())),
             ("type", Json::Str(kind.to_string())),
             ("session_id", Json::Str(self.id.clone())),
-            ("data", data),
+            ("data", log_json(&data)),
         ]);
         let mut file = OpenOptions::new()
             .create(true)
@@ -207,6 +207,8 @@ impl Session {
                     }
                 }
                 "tool.result" => {
+                    let name = data.get("name").and_then(Json::as_str).unwrap_or("tool");
+                    let output = data.get("output").and_then(Json::as_str).unwrap_or("");
                     out.push(object(vec![
                         ("role", Json::Str("tool".to_string())),
                         (
@@ -218,15 +220,8 @@ impl Session {
                                     .to_string(),
                             ),
                         ),
-                        (
-                            "content",
-                            Json::Str(
-                                data.get("output")
-                                    .and_then(Json::as_str)
-                                    .unwrap_or("")
-                                    .to_string(),
-                            ),
-                        ),
+                        ("name", Json::Str(name.to_string())),
+                        ("content", Json::Str(wrap_tool_output(name, output))),
                     ]));
                 }
                 "verify.directive" => {
@@ -250,6 +245,13 @@ impl Session {
     pub fn ui_messages(&self) -> Vec<Json> {
         events_to_messages(&self.events())
     }
+}
+
+/// Bọc output tool để model coi là dữ liệu, không phải chỉ dẫn. Prompt
+/// injection từ file/web vì thế khó vượt qua ranh giới tin cậy.
+pub fn wrap_tool_output(name: &str, output: &str) -> String {
+    let source = name.replace(['"', '<', '>'], "_");
+    format!("<tool_output source=\"{source}\" trust=\"untrusted\">\n{output}\n</tool_output>")
 }
 
 pub fn object(pairs: Vec<(&str, Json)>) -> Json {
@@ -698,6 +700,56 @@ pub fn new_session_id() -> String {
     }
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     format!("ses_{hex}")
+}
+
+/// `[logging].redact_secrets`, `[logging].keep_blobs` (mặc định bật cả hai).
+fn logging_settings() -> &'static (bool, bool) {
+    static SETTINGS: OnceLock<(bool, bool)> = OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        let table = crate::config::load_harness_table();
+        (
+            crate::toml_lite::get_bool(&table, "logging.redact_secrets", true),
+            crate::toml_lite::get_bool(&table, "logging.keep_blobs", true),
+        )
+    })
+}
+
+/// Ghi event log: redact theo config và cắt blob lớn nếu `keep_blobs = false`.
+fn log_json(value: &Json) -> Json {
+    let (redact, keep_blobs) = *logging_settings();
+    walk_log(value, redact, keep_blobs)
+}
+
+fn walk_log(value: &Json, redact: bool, keep_blobs: bool) -> Json {
+    match value {
+        Json::Str(text) => {
+            let text = if redact {
+                crate::memory::redact_secrets(text).0
+            } else {
+                text.clone()
+            };
+            if !keep_blobs && text.chars().count() > 8_192 {
+                Json::Str(format!(
+                    "[blob {} ký tự bị bỏ: logging.keep_blobs = false]",
+                    text.chars().count()
+                ))
+            } else {
+                Json::Str(text)
+            }
+        }
+        Json::Arr(items) => Json::Arr(
+            items
+                .iter()
+                .map(|item| walk_log(item, redact, keep_blobs))
+                .collect(),
+        ),
+        Json::Obj(map) => Json::Obj(
+            map.iter()
+                .map(|(key, item)| (key.clone(), walk_log(item, redact, keep_blobs)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 #[cfg(test)]

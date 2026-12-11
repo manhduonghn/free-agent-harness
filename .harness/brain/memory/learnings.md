@@ -146,3 +146,63 @@
   trước rồi cài lại `curl`, không chỉ `pkg upgrade curl`.
 - `pkg upgrade curl openssl` không đúng cú pháp apt (apt upgrade không nhận tên
   gói); dùng `pkg install -y openssl curl` hoặc `pkg upgrade` không tham số.
+
+## Kiểm toán 2026-12-11: agent coding "đúng và không làm sai"
+
+- Khoảng trống lớn nhất không phải prompt mà là **bằng chứng thay đổi**: verifier chỉ
+  theo dõi tool `write`/`edit`, nên sửa file bằng `bash` (`sed -i`, `git apply`,
+  `cargo fmt`) bị coi là "không đổi gì" và có thể qua cửa kiểm chứng. Cần snapshot
+  hash/mtime toàn workspace hoặc `git status --porcelain` mỗi bước.
+- `AgentConfig::from_harness` không đọc `permissions.mode`; `run` và `serve` mặc định
+  `full-auto`, trong khi `config/harness.toml` ghi `suggest`. Đây là lệch an toàn
+  nghiêm trọng, không chỉ lệch tài liệu.
+- Tool runtime chưa validate JSON Schema của tham số: tên sai (`timeout_ms` thay vì
+  `timeoutMs`) bị bỏ qua im lặng; `write` không atomic/không snapshot; `read` cắt
+  dòng 2000 ký tự không đánh dấu nên `write` lại có thể làm mất dữ liệu.
+- `clamp_chars` chỉ giữ phần đầu tool output; khi test fail với log dài, model mất
+  đúng phần đuôi (lỗi + exit code), làm giảm khả năng tự sửa.
+- `run_shell` không `env_clear` (secret trong môi trường lọt vào lệnh) và timeout chỉ
+  kill shell, không kill process group; tài liệu lại mô tả ngược.
+- Chưa có eval end-to-end/replay/fault injection; 103 test hiện tại là unit test,
+  không đo được "false success rate" của agent trên task thật.
+- Bài học: muốn agent không làm sai thì phải đo bằng filesystem + test thật và
+  giới hạn quyền mặc định; thêm prompt không bù được lỗ hổng ở tool runtime.
+
+## Triển khai sau kiểm toán (2026-12-11)
+
+- `permissions.mode` mặc định `suggest`; `ToolRuntime` không còn cho qua im lặng
+  khi thiếu handler — trả lỗi rõ ràng để người dùng biết cần `--yes`/`serve`.
+- `bash`/`task` được theo dõi bằng snapshot filesystem. **Bài học quan trọng:**
+  snapshot phải chụp ngay trước mỗi lần chạy tool. Nếu dùng snapshot cũ, mọi thay
+  đổi do harness/phiên khác (event log, file test tạo trước lượt) bị quy oan cho
+  `bash`, khiến verifier đòi review cả file không liên quan và không bao giờ
+  `can_complete`. So sánh trước/sau trong đúng cửa sổ thực thi mới đúng.
+- `read` trả hash + trạng thái đầy đủ; `write`/`edit` ghi atomic (temp → fsync →
+  rename), bắt buộc read-before-edit và từ chối khi hash đã đổi. Test cần
+  `tools.set_approval("full-auto", handler)` vì default `suggest` sẽ chặn ghi.
+- Validate JSON Schema ở `ToolRuntime::execute` bắt lỗi tên tham số sai kiểu
+  `timeout_ms` thay vì bị bỏ qua im lặng.
+- Cắt output giữ 70% đầu + 30% cuối (cả `tools::cap_bytes` và `agent::clamp_chars`)
+  để không mất đoạn lỗi/exit code ở cuối.
+- Tool output được bọc `<tool_output source=... trust="untrusted">` trong cả
+  event-log replay và message gửi provider; prompt nói rõ đây là dữ liệu.
+- `harness replay [ID]` đọc `$HARNESS_HOME/sessions/*/events.jsonl`, dựng lại
+  message hoặc in event thô (`--events`), lọc `-n/--limit`, `--json`.
+- `[tools.*].enabled`, `tools.bash.deny`, `tools.glob.max_results`,
+  `tools.grep.max_results`, `tools.bash.max_timeout_ms`, `sandbox.deny_paths` được
+  đọc thật; `harness doctor` liệt kê các khoá config còn "chết" thay vì im lặng.
+- `serve` dùng `permissions.approval_timeout_s` thay vì hardcode 600s.
+- `harness rollback` lưu nội dung cũ trước mỗi `write`/`edit` vào
+  `$HARNESS_HOME/checkpoints/<session>/`; rollback từ chối path tuyệt đối/`..`.
+  Checkpoint theo lần ghi, không bắt thay đổi do `bash` tạo và chưa theo lượt.
+- `[secrets].patterns` dùng regex tối giản thuần std (literal, lớp ký tự, nhóm,
+  alternation, lượng từ, `(?i)`); pattern hỏng bị bỏ qua và doctor liệt kê.
+- `[sandbox].workspace` + `follow_symlinks`, `[tools.bash].network`,
+  `[tools.task].max_depth/max_steps`, `[agent].max_parallel_tools`,
+  `[logging].*` đã được đọc thật. `max_parallel_tools` giới hạn số subagent
+  `task` chạy song song (trước đây spawn không giới hạn). `follow_symlinks=false`
+  từ chối mọi symlink; `true` chỉ cho symlink còn nằm trong workspace.
+- Còn thiếu: sandbox OS thật (bubblewrap/namespace), lock chống hai process ghi
+  cùng session, usage khớp provider, checkpoint cho thay đổi từ `bash`.
+- Số test đúng tại thời điểm này: **109**. Lệnh:
+  `cd rust && CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$PWD/scripts/android-linker.sh" PREFIX="$PREFIX" cargo test --workspace`.

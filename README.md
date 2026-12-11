@@ -92,6 +92,9 @@ harness serve -C /path/repo --port 8787 --secret mypass
 harness run "sửa bug ..."      # chạy agent qua CLI
 harness models                 # liệt kê model free
 harness doctor
+harness replay [ID]            # dựng lại hội thoại từ event log
+harness rollback --list        # checkpoint trước write/edit
+harness rollback -s <ID> -n 1  # khôi phục checkpoint gần nhất
 harness update                 # cập nhật binary mới nhất
 ```
 

@@ -63,7 +63,7 @@ Hành vi:
 - Từ chối file > `max_write_bytes` (mặc định 1 MB).
 - Từ chối nếu `path` nằm ngoài workspace sau khi `realpath`.
 - Ghi nguyên tử: temp file → `fsync` → `rename`.
-- Trả `{bytes, sha256}` để lượt sau kiểm tra.
+- Trả `{bytes, hash}` (hash 64-bit FNV-1a để phát hiện thay đổi; không phải SHA-256 mật mã).
 
 ### 1.3 `edit`
 
@@ -367,10 +367,17 @@ chạy trong container/namespace/user riêng (xem §5.3).
 ### 5.2 Giới hạn
 
 - `timeout` cứng (mặc định 120s, tối đa 600s).
-- `max_output_bytes` (32 KB) — cắt giữa, thêm `[truncated]`.
+- `max_output_bytes` (32 KB) — cắt giữ **70% đầu + 30% cuối** để giữ cả thông điệp lỗi/exit code ở cuối, thêm `[truncated]`.
 - `max_processes`/`ulimit -u` nếu OS cho phép.
 - Không truyền stdin trừ khi có `input` rõ ràng.
 - Không kế thừa file descriptor của harness.
+- `[tools.bash].network = false` (mặc định): từ chối lệnh mạng đã biết
+  (`curl`, `wget`, `ssh`, `git clone/fetch/pull/push`, `npm install`, …).
+  Đây là lớp chặn tai nạn, không thay được network sandbox của OS.
+- `[sandbox].workspace` thu hẹp jail vào thư mục con; `[sandbox].follow_symlinks = false`
+  (mặc định) từ chối mọi symlink trong đường dẫn.
+- `harness rollback --session <id>` khôi phục file từ checkpoint trước mỗi
+  `write`/`edit` (xem §5.4).
 
 ### 5.3 Sandbox thật (khuyến nghị)
 
@@ -383,6 +390,21 @@ chạy trong container/namespace/user riêng (xem §5.3).
 
 Nguyên tắc: **least privilege** — chỉ bind workspace, không bind `$HOME`, không
 network nếu không cần.
+
+### 5.4 Checkpoint và rollback
+
+Trước mỗi `write`/`edit`, tool lưu bản nội dung cũ vào
+`$HARNESS_HOME/checkpoints/<session>/<timestamp>_<n>/` (chỉ file bị ghi đè, không
+snapshot cả workspace). Manifest ghi `workspace` và danh sách file; rollback từ
+chối path tuyệt đối/`..`, nên checkpoint không thể dùng để thoát path jail.
+
+```
+harness rollback --list                 # xem checkpoint
+harness rollback -s <session> -n 3      # khôi phục 3 checkpoint gần nhất
+```
+
+Checkpoint là theo từng lần ghi, không phải theo lượt; rollback chỉ hoàn tác
+`write`/`edit`, không hoàn tác thay đổi do `bash` tạo.
 
 ---
 
@@ -425,7 +447,12 @@ AKIA[0-9A-Z]{16}
 ```
 
 Hành vi: thay bằng `[REDACTED:<kind>]`, log cảnh báo, **không** chặn toàn bộ trừ khi
-`strict_secrets = true`.
+`[secrets].mode = "fail"` (khi đó không gửi prompt lên provider).
+
+`[secrets].patterns` cho phép thêm pattern. Bản Rust dùng regex tối giản thuần
+std: literal, `.`, `^`, `$`, lớp `[...]`/`[^...]`, `\s \S \d \D \w \W`, nhóm
+`(...)`, `|`, lượng từ `? * + {n} {n,} {n,m}`, cờ `(?i)`. Pattern không parse
+được bị bỏ qua và `harness doctor` liệt kê để không tạo cảm giác an toàn giả.
 
 ---
 
@@ -456,14 +483,19 @@ Mọi tool call ghi:
 
 ## 9. Checklist an toàn trước khi ship
 
-- [ ] Path jail có test cho `..`, symlink, absolute path.
-- [ ] `edit` bắt buộc read-before-edit + hash.
-- [ ] `bash` kill process group khi timeout.
-- [ ] Output luôn bị cắt.
-- [ ] Secret scanner chạy trước provider + log.
-- [ ] Approval hiển thị đúng command/path, không bị model viết lại.
-- [ ] Network: `fetch` tắt mặc định; `search` bật nhưng qua approval, endpoint cố định.
-- [ ] SSRF: chặn localhost/private/metadata, chỉ http/https, không follow redirect tự động.
-- [ ] Subagent giới hạn độ sâu + ngân sách.
-- [ ] Denylist có test.
-- [ ] Không có đường nào `eval` nội dung model sinh.
+- [x] Path jail có test cho `..`, symlink, absolute path.
+- [x] `edit` bắt buộc read-before-edit + hash.
+- [x] `bash` kill process group khi timeout.
+- [x] Output luôn bị cắt (giữ đầu + cuối).
+- [x] Secret scanner chạy trước provider + event log.
+- [x] Approval hiển thị đúng command/path, không bị model viết lại.
+- [x] Network: `fetch` tắt mặc định; `search` bật nhưng qua approval, endpoint cố định.
+- [x] `[tools.bash].network = false` chặn lệnh mạng đã biết trong bash.
+- [x] `[sandbox].workspace` + `follow_symlinks` được thực thi, không chỉ ghi config.
+- [x] `[secrets].patterns` là regex tối giản thật; pattern hỏng được doctor báo.
+- [x] SSRF: chặn localhost/private/metadata, chỉ http/https, không follow redirect tự động.
+- [x] Subagent giới hạn độ sâu + ngân sách.
+- [x] Denylist có test.
+- [x] Không có đường nào `eval` nội dung model sinh.
+- [ ] Sandbox OS thật (bubblewrap/namespace) — hiện chỉ path jail + denylist.
+- [x] Snapshot/rollback file trước `write`/`edit` — `harness rollback`; chưa theo lượt và chưa bắt thay đổi từ `bash`.

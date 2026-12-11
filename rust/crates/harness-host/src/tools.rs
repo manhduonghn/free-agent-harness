@@ -4,11 +4,15 @@
 //! Mọi đường dẫn đi qua path jail giống `harness/security.py`: resolve symlink
 //! rồi bắt buộc nằm trong workspace, chặn `.git` và file nhạy cảm.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,7 +38,27 @@ const WALK_SKIP: &[&str] = &[
     "dist",
     ".venv",
     "__pycache__",
+    ".gradle",
+    ".next",
+    "coverage",
 ];
+/// Trần số file quét khi dò thay đổi filesystem (tránh treo repo khổng lồ).
+const FS_SNAPSHOT_MAX_FILES: usize = 20_000;
+static TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    secs: u64,
+    nanos: u32,
+    len: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadStamp {
+    hash: u64,
+    /// Đã đọc trọn file (từ offset 1, không cắt dòng) — cần cho ghi đè an toàn.
+    full: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct ToolResult {
@@ -90,21 +114,85 @@ pub struct ToolRuntime {
     pub fetch_max_bytes: usize,
     pub fetch_allow_private: bool,
     pub fetch_timeout: Duration,
+    /// Giới hạn nội dung một lần ghi.
+    pub max_write_bytes: u64,
+    /// Số dòng tối đa một lần `read`.
+    pub read_max_lines: usize,
+    /// Bắt buộc `read` trước `edit` và kiểm tra hash chưa đổi.
+    pub require_read_before_edit: bool,
+    /// Mẫu đường dẫn bị chặn từ `[sandbox] deny_paths`.
+    pub deny_paths: Vec<String>,
+    /// `[sandbox].follow_symlinks`: cho phép symlink nằm trong workspace.
+    pub follow_symlinks: bool,
+    /// `[tools.bash].network`: cho phép lệnh mạng trong `bash`.
+    pub bash_network: bool,
+    /// Trần output một tool (byte) từ `[tools.bash] max_output_bytes`.
+    pub max_output_bytes: usize,
+    /// Timeout tối đa model được yêu cầu cho `bash`.
+    pub max_timeout: Duration,
+    /// Số kết quả tối đa cho `glob`.
+    pub glob_max_results: usize,
+    /// Số match tối đa cho `grep`.
+    pub grep_max_results: usize,
+    /// Tool bị tắt qua `[tools.*].enabled = false`.
+    disabled_tools: BTreeSet<String>,
+    /// Mẫu lệnh bị chặn thêm từ `[tools.bash] deny`.
+    deny_commands: Vec<String>,
+    /// Nơi lưu checkpoint nội dung trước khi write/edit (nếu bật).
+    checkpoint_store: Option<PathBuf>,
+    checkpoint_session: Option<String>,
     network_transport: Option<Arc<dyn Transport>>,
     approval_handler: Option<Box<dyn FnMut(&str, &str) -> bool + Send>>,
     form_handler: Option<Box<dyn FnMut(&str, &[String]) -> Option<String> + Send>>,
     todos: Vec<(String, String)>,
+    read_files: BTreeMap<String, ReadStamp>,
+    fs_snapshot: BTreeMap<String, FileStamp>,
+    pending_fs_changes: Vec<String>,
 }
 
 impl ToolRuntime {
     pub fn new(root: impl AsRef<Path>, allow_shell: bool) -> Result<Self, String> {
-        let root = root.as_ref();
-        let root = fs::canonicalize(root)
-            .map_err(|err| format!("workspace không dùng được {}: {err}", root.display()))?;
+        let base = root.as_ref();
+        let base = fs::canonicalize(base)
+            .map_err(|err| format!("workspace không dùng được {}: {err}", base.display()))?;
+        if !base.is_dir() {
+            return Err(format!("workspace không phải thư mục: {}", base.display()));
+        }
+        let table = crate::config::load_harness_table();
+        // `[sandbox].workspace = "sub/dir"` thu hẹp jail vào thư mục con; từ chối
+        // path tuyệt đối hoặc `..` để không thể mở rộng ra ngoài workspace.
+        let workspace_setting =
+            crate::toml_lite::get_str(&table, "sandbox.workspace", ".").trim().to_string();
+        let root = if workspace_setting.is_empty() || workspace_setting == "." {
+            base.clone()
+        } else {
+            let relative = Path::new(&workspace_setting);
+            if relative.is_absolute()
+                || relative
+                    .components()
+                    .any(|part| matches!(part, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            {
+                return Err(format!(
+                    "sandbox.workspace phải là thư mục con tương đối: {workspace_setting}"
+                ));
+            }
+            let joined = base.join(relative);
+            let resolved = fs::canonicalize(&joined).map_err(|err| {
+                format!(
+                    "sandbox.workspace không dùng được {}: {err}",
+                    joined.display()
+                )
+            })?;
+            if !resolved.starts_with(&base) {
+                return Err(format!(
+                    "sandbox.workspace trỏ ra ngoài workspace: {workspace_setting}"
+                ));
+            }
+            resolved
+        };
         if !root.is_dir() {
             return Err(format!("workspace không phải thư mục: {}", root.display()));
         }
-        let table = crate::config::load_harness_table();
         let search_enabled = crate::toml_lite::get_bool(&table, "tools.search.enabled", true);
         let search_endpoint = crate::toml_lite::get_str(
             &table,
@@ -126,11 +214,79 @@ impl ToolRuntime {
             crate::toml_lite::get_i64(&table, "tools.fetch.timeout_ms", 20_000)
                 .clamp(1_000, 60_000) as u64,
         );
-        Ok(Self {
+        let max_write_bytes = crate::toml_lite::get_i64(
+            &table,
+            "tools.write.max_bytes",
+            1_048_576,
+        )
+        .clamp(1_024, 16 * 1_048_576) as u64;
+        let read_max_lines =
+            crate::toml_lite::get_i64(&table, "tools.read.max_lines", 2_000).clamp(1, 2_000)
+                as usize;
+        let require_read_before_edit =
+            crate::toml_lite::get_bool(&table, "tools.edit.require_read_before_edit", true);
+        let approval_mode = crate::toml_lite::get_str(&table, "permissions.mode", "suggest");
+        let timeout = Duration::from_millis(
+            crate::toml_lite::get_i64(&table, "tools.bash.timeout_ms", 120_000)
+                .clamp(1_000, 600_000) as u64,
+        );
+        let max_output_bytes = crate::toml_lite::get_i64(
+            &table,
+            "tools.bash.max_output_bytes",
+            MAX_OUTPUT_BYTES as i64,
+        )
+        .clamp(1_000, 1_000_000) as usize;
+        let max_timeout = Duration::from_millis(
+            crate::toml_lite::get_i64(&table, "tools.bash.max_timeout_ms", 600_000)
+                .clamp(1_000, 3_600_000) as u64,
+        );
+        let glob_max_results =
+            crate::toml_lite::get_i64(&table, "tools.glob.max_results", 500).clamp(1, 5_000)
+                as usize;
+        let grep_max_results =
+            crate::toml_lite::get_i64(&table, "tools.grep.max_results", MAX_GREP_MATCHES as i64)
+                .clamp(1, 5_000) as usize;
+        let deny_paths = crate::toml_lite::get_arr(&table, "sandbox.deny_paths")
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        crate::toml_lite::Value::Str(value) => Some(value.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+        let follow_symlinks =
+            crate::toml_lite::get_bool(&table, "sandbox.follow_symlinks", false);
+        let bash_network = crate::toml_lite::get_bool(&table, "tools.bash.network", false);
+        let mut disabled_tools = BTreeSet::new();
+        for tool in ["read", "write", "edit", "glob", "grep", "ls", "bash", "task"] {
+            let enabled = crate::toml_lite::get_bool(
+                &table,
+                &format!("tools.{tool}.enabled"),
+                true,
+            );
+            if !enabled {
+                disabled_tools.insert(tool.to_string());
+            }
+        }
+        let deny_commands = crate::toml_lite::get_arr(&table, "tools.bash.deny")
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| match item {
+                        crate::toml_lite::Value::Str(value) => Some(value.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .unwrap_or_default();
+        let mut runtime = Self {
             root,
             allow_shell,
-            timeout: Duration::from_secs(120),
-            approval_mode: "full-auto".to_string(),
+            timeout,
+            approval_mode,
             search_enabled,
             search_endpoint,
             search_max_results,
@@ -139,11 +295,30 @@ impl ToolRuntime {
             fetch_max_bytes,
             fetch_allow_private,
             fetch_timeout,
+            max_write_bytes,
+            read_max_lines,
+            require_read_before_edit,
+            deny_paths,
+            follow_symlinks,
+            bash_network,
+            max_output_bytes,
+            max_timeout,
+            glob_max_results,
+            grep_max_results,
+            disabled_tools,
+            deny_commands,
+            checkpoint_store: None,
+            checkpoint_session: None,
             network_transport: None,
             approval_handler: None,
             form_handler: None,
             todos: Vec::new(),
-        })
+            read_files: BTreeMap::new(),
+            fs_snapshot: BTreeMap::new(),
+            pending_fs_changes: Vec::new(),
+        };
+        runtime.fs_snapshot = runtime.snapshot_fs();
+        Ok(runtime)
     }
 
     /// Ghi đè transport mạng (test offline hoặc endpoint nội bộ).
@@ -180,6 +355,26 @@ impl ToolRuntime {
         self.root.display().to_string()
     }
 
+    /// Tool có được bật trong config không (kể cả tool do agent xử lý riêng như `task`).
+    pub fn tool_enabled(&self, name: &str) -> bool {
+        !self.disabled_tools.contains(name)
+    }
+
+    /// Bật checkpoint trước `write`/`edit` cho một phiên.
+    pub fn set_checkpoint(&mut self, store: PathBuf, session: String) {
+        self.checkpoint_store = Some(store);
+        self.checkpoint_session = Some(session);
+    }
+
+    fn capture_checkpoint(&self, relative: &str) -> Result<(), String> {
+        match (&self.checkpoint_store, &self.checkpoint_session) {
+            (Some(store), Some(session)) => {
+                crate::checkpoint::capture(store, session, &self.root, relative).map(|_| ())
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Schema tool theo đúng shape OpenAI `tools`.
     pub fn specs() -> Json {
         json::parse(TOOL_SCHEMAS_JSON).expect("TOOL_SCHEMAS_JSON phải hợp lệ")
@@ -201,9 +396,13 @@ impl ToolRuntime {
                         .and_then(|function| function.get("name"))
                         .and_then(Json::as_str)
                         .unwrap_or("");
+                    if self.disabled_tools.contains(name) {
+                        return false;
+                    }
                     match name {
                         "search" => self.search_enabled && network_allowed,
                         "fetch" => self.fetch_enabled && network_allowed,
+                        "write" | "edit" | "bash" => network_allowed,
                         _ => true,
                     }
                 })
@@ -213,12 +412,34 @@ impl ToolRuntime {
 
     pub fn execute(&mut self, name: &str, args: &Json) -> ToolResult {
         let started = Instant::now();
+        if self.disabled_tools.contains(name) {
+            return ToolResult {
+                duration_ms: started.elapsed().as_millis() as u64,
+                ..ToolResult::error(format!(
+                    "tool `{name}` bị tắt trong config ([tools.{name}].enabled = false)"
+                ))
+            };
+        }
+        if let Err(error) = validate_tool_args(name, args) {
+            return ToolResult {
+                duration_ms: started.elapsed().as_millis() as u64,
+                ..ToolResult::error(error)
+            };
+        }
         if let Some(error) = self.check_approval(name, args) {
             return ToolResult {
                 duration_ms: started.elapsed().as_millis() as u64,
                 ..ToolResult::error(error)
             };
         }
+        // Chỉ thay đổi *trong lúc tool chạy* mới thuộc về tool. Chụp lại ngay
+        // trước khi chạy để thay đổi do harness/phiên khác không bị quy oan cho
+        // `bash` (đặc biệt là event log của chính phiên).
+        let fs_before = if matches!(name, "write" | "edit" | "bash") {
+            Some(self.snapshot_fs())
+        } else {
+            None
+        };
         let result = match name {
             "read" => self.tool_read(args),
             "write" => self.tool_write(args),
@@ -233,6 +454,16 @@ impl ToolRuntime {
             "fetch" => self.tool_fetch(args),
             other => Err(format!("tool không hỗ trợ: {other}")),
         };
+        // Ghi/xoá qua bash cũng phải vào sổ thay đổi, nếu không verify engine
+        // sẽ tưởng "không có gì đổi" và cho qua cửa kiểm chứng.
+        if let Some(before) = fs_before {
+            let after = self.snapshot_fs();
+            let changed = diff_snapshots(&before, &after);
+            if name == "bash" {
+                self.pending_fs_changes.extend(changed);
+            }
+            self.fs_snapshot = after;
+        }
         let duration_ms = started.elapsed().as_millis() as u64;
         match result {
             Ok(output) => {
@@ -258,6 +489,63 @@ impl ToolRuntime {
                 ..ToolResult::error(message)
             },
         }
+    }
+
+    /// Lấy các thay đổi filesystem phát hiện qua `bash` kể từ lần gọi trước.
+    pub fn take_fs_changes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_fs_changes)
+    }
+
+    /// Quét lại workspace và trả về file đã đổi/thêm/xoá (dùng cho tool `task`
+    /// vì subagent có ToolRuntime riêng).
+    pub fn rescan_fs_changes(&mut self) -> Vec<String> {
+        self.refresh_fs_changes()
+    }
+
+    fn snapshot_fs(&self) -> BTreeMap<String, FileStamp> {
+        let mut out = BTreeMap::new();
+        let mut stack = vec![(self.root.clone(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 12 || out.len() >= FS_SNAPSHOT_MAX_FILES {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if WALK_SKIP.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = entry.path();
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                if file_type.is_dir() {
+                    stack.push((path, depth + 1));
+                } else if file_type.is_file() {
+                    if let Some(stamp) = file_stamp(&path) {
+                        if let Ok(relative) = path.strip_prefix(&self.root) {
+                            out.insert(
+                                relative.to_string_lossy().replace('\\', "/"),
+                                stamp,
+                            );
+                        }
+                    }
+                    if out.len() >= FS_SNAPSHOT_MAX_FILES {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn refresh_fs_changes(&mut self) -> Vec<String> {
+        let after = self.snapshot_fs();
+        let changed = diff_snapshots(&self.fs_snapshot, &after);
+        self.fs_snapshot = after;
+        changed
     }
 
     // -- path jail -----------------------------------------------------
@@ -295,11 +583,19 @@ impl ToolRuntime {
         if allowed {
             return None;
         }
-        let handler = self.approval_handler.as_mut()?;
-        if handler(action, &detail) {
-            None
-        } else {
-            Some(format!("người dùng từ chối {action}"))
+        match self.approval_handler.as_mut() {
+            Some(handler) => {
+                if handler(action, &detail) {
+                    None
+                } else {
+                    Some(format!("người dùng từ chối {action}"))
+                }
+            }
+            None => Some(format!(
+                "mode={} cần phê duyệt cho {action} ({detail}) nhưng không có kênh hỏi; \
+                 chạy lại với --full-auto/--yes hoặc dùng `harness serve` để duyệt",
+                self.approval_mode
+            )),
         }
     }
 
@@ -315,6 +611,7 @@ impl ToolRuntime {
         } else {
             self.root.join(raw)
         };
+        self.reject_symlinks(&joined)?;
         let resolved = match fs::canonicalize(&joined) {
             Ok(path) => path,
             Err(_) => {
@@ -365,6 +662,14 @@ impl ToolRuntime {
         if denied_name || denied_suffix {
             return Err(format!("file nhạy cảm bị chặn: {}", relative.display()));
         }
+        let relative_text = relative.to_string_lossy().replace('\\', "/");
+        for pattern in &self.deny_paths {
+            if deny_path_matches(pattern, &relative_text) {
+                return Err(format!(
+                    "path khớp mẫu bị chặn trong [sandbox].deny_paths: {pattern} ({relative_text})"
+                ));
+            }
+        }
         Ok(resolved)
     }
 
@@ -374,12 +679,44 @@ impl ToolRuntime {
             .unwrap_or_else(|_| path.display().to_string())
     }
 
+    /// `[sandbox].follow_symlinks = false` (mặc định): từ chối mọi symlink
+    /// trong đường dẫn, kể cả symlink trỏ vào trong workspace. Bật true chỉ
+    /// cho phép symlink mà `canonicalize` vẫn nằm trong workspace.
+    fn reject_symlinks(&self, joined: &Path) -> Result<(), String> {
+        if self.follow_symlinks {
+            return Ok(());
+        }
+        let Ok(relative) = joined.strip_prefix(&self.root) else {
+            return Ok(());
+        };
+        let mut current = self.root.clone();
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                continue;
+            };
+            current.push(name);
+            match fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "symlink bị chặn (bật [sandbox].follow_symlinks để cho phép): {}",
+                        current.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
     // -- tools ---------------------------------------------------------
 
-    fn tool_read(&self, args: &Json) -> Result<String, String> {
+    fn tool_read(&mut self, args: &Json) -> Result<String, String> {
         let path = self.resolve(required_str(args, "path")?)?;
         let offset = optional_u64(args, "offset").unwrap_or(1).max(1) as usize;
-        let limit = optional_u64(args, "limit").unwrap_or(2000).clamp(1, 2000) as usize;
+        let limit = optional_u64(args, "limit")
+            .unwrap_or(self.read_max_lines as u64)
+            .clamp(1, self.read_max_lines as u64) as usize;
         let size = fs::metadata(&path)
             .map_err(|err| format!("không đọc được {}: {err}", path.display()))?
             .len();
@@ -390,8 +727,10 @@ impl ToolRuntime {
         }
         let text = fs::read_to_string(&path)
             .map_err(|err| format!("không đọc được {}: {err}", path.display()))?;
+        let total_lines = text.lines().count();
         let mut out = String::new();
         let mut shown = 0usize;
+        let mut line_truncated = false;
         for (index, line) in text.lines().enumerate() {
             let number = index + 1;
             if number < offset {
@@ -401,36 +740,89 @@ impl ToolRuntime {
                 out.push_str("… (còn dòng nữa, tăng limit hoặc dùng offset)\n");
                 break;
             }
-            let line = truncate_chars(line, MAX_LINE_CHARS);
+            let line = if line.chars().count() > MAX_LINE_CHARS {
+                line_truncated = true;
+                format!(
+                    "{}… [dòng bị cắt, dùng read với offset/limit khác hoặc grep]",
+                    truncate_chars(line, MAX_LINE_CHARS)
+                )
+            } else {
+                line.to_string()
+            };
             out.push_str(&format!("{number}: {line}\n"));
             shown += 1;
         }
         if out.is_empty() {
             out.push_str("(file rỗng hoặc offset vượt số dòng)\n");
         }
+        let relative = self.relative(&path);
+        self.read_files.insert(
+            relative,
+            ReadStamp {
+                hash: hash_bytes(text.as_bytes()),
+                // Ghi đè chỉ an toàn khi đã thấy toàn bộ file.
+                full: offset == 1 && shown >= total_lines && !line_truncated,
+            },
+        );
         Ok(out)
     }
 
-    fn tool_write(&self, args: &Json) -> Result<String, String> {
+    fn tool_write(&mut self, args: &Json) -> Result<String, String> {
         let path = self.resolve(required_str(args, "path")?)?;
         let content = args
             .get("content")
             .and_then(Json::as_str)
             .ok_or_else(|| "thiếu content".to_string())?;
+        if content.len() as u64 > self.max_write_bytes {
+            return Err(format!(
+                "nội dung quá lớn ({} byte > {}); chia nhỏ hoặc dùng edit",
+                content.len(),
+                self.max_write_bytes
+            ));
+        }
+        let relative = self.relative(&path);
+        let existing = fs::metadata(&path).ok();
+        if self.require_read_before_edit {
+            if let Some(meta) = existing {
+                if meta.len() > 0 {
+                    let read = self.read_files.get(&relative).copied();
+                    match read {
+                        Some(stamp) if stamp.full && stamp.hash == hash_bytes(&fs::read(&path).map_err(|err| format!("không đọc được {}: {err}", path.display()))?) => {}
+                        Some(_) => {
+                            return Err(format!(
+                                "`{relative}` đã thay đổi hoặc chưa được đọc đầy đủ; read lại trước khi ghi đè"
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "`{relative}` đã tồn tại; read file trước khi ghi đè (hoặc xoá file nếu muốn tạo mới)"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|err| format!("không tạo được {}: {err}", parent.display()))?;
         }
-        fs::write(&path, content)
-            .map_err(|err| format!("không ghi được {}: {err}", path.display()))?;
+        self.capture_checkpoint(&relative)?;
+        atomic_write(&path, content.as_bytes())?;
+        self.read_files.insert(
+            relative.clone(),
+            ReadStamp {
+                hash: hash_bytes(content.as_bytes()),
+                full: true,
+            },
+        );
         Ok(format!(
-            "đã ghi {} ({} byte)",
-            self.relative(&path),
-            content.len()
+            "đã ghi {relative} ({} byte, hash {:016x})",
+            content.len(),
+            hash_bytes(content.as_bytes())
         ))
     }
 
-    fn tool_edit(&self, args: &Json) -> Result<String, String> {
+    fn tool_edit(&mut self, args: &Json) -> Result<String, String> {
         let path = self.resolve(required_str(args, "path")?)?;
         let old = required_str(args, "oldString")?;
         let new = args
@@ -442,18 +834,34 @@ impl ToolRuntime {
         }
         let text = fs::read_to_string(&path)
             .map_err(|err| format!("không đọc được {}: {err}", path.display()))?;
+        let relative = self.relative(&path);
+        let current_hash = hash_bytes(text.as_bytes());
+        let existing_stamp = self.read_files.get(&relative).copied();
+        if self.require_read_before_edit {
+            match existing_stamp {
+                None => {
+                    return Err(format!(
+                        "phải `read` `{relative}` trước khi `edit` để tránh sửa mù"
+                    ));
+                }
+                Some(stamp) if stamp.hash != current_hash => {
+                    return Err(format!(
+                        "`{relative}` đã thay đổi kể từ lần read; đọc lại rồi mới edit"
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
         let count = text.matches(old).count();
         if count == 0 {
             return Err(format!(
-                "không thấy oldString trong {}; đọc lại file rồi thử lại",
-                self.relative(&path)
+                "không thấy oldString trong `{relative}`; đọc lại file rồi thử lại"
             ));
         }
         let replace_all = optional_bool(args, "replaceAll").unwrap_or(false);
         if count > 1 && !replace_all {
             return Err(format!(
-                "oldString xuất hiện {count} lần trong {}; thêm ngữ cảnh hoặc đặt replaceAll=true",
-                self.relative(&path)
+                "oldString xuất hiện {count} lần trong `{relative}`; thêm ngữ cảnh hoặc đặt replaceAll=true"
             ));
         }
         let updated = if replace_all {
@@ -461,13 +869,54 @@ impl ToolRuntime {
         } else {
             text.replacen(old, new, 1)
         };
-        fs::write(&path, updated)
-            .map_err(|err| format!("không ghi được {}: {err}", path.display()))?;
+        self.capture_checkpoint(&relative)?;
+        atomic_write(&path, updated.as_bytes())?;
+        self.read_files.insert(
+            relative.clone(),
+            ReadStamp {
+                hash: hash_bytes(updated.as_bytes()),
+                full: existing_stamp.map(|stamp| stamp.full).unwrap_or(false),
+            },
+        );
         Ok(format!(
-            "đã thay {} lần trong {}",
+            "đã thay {} lần trong `{relative}` ({} byte)",
             if replace_all { count } else { 1 },
-            self.relative(&path)
+            updated.len()
         ))
+    }
+
+    fn denied_command(&self, command: &str) -> Option<String> {
+        if let Some(label) = dangerous_command(command) {
+            return Some(label.to_string());
+        }
+        let normalized = command
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        for pattern in &self.deny_commands {
+            let needle = pattern.trim().to_lowercase();
+            if needle.is_empty() {
+                continue;
+            }
+            let hit = if needle.ends_with('=')
+                || needle.ends_with('/')
+                || needle.contains('*')
+                || needle.contains("if=")
+            {
+                normalized.contains(&needle)
+            } else {
+                normalized == needle
+                    || normalized.starts_with(&format!("{needle} "))
+                    || ["; ", "&& ", "| ", "|| "]
+                        .iter()
+                        .any(|sep| normalized.contains(&format!("{sep}{needle} ")))
+            };
+            if hit {
+                return Some(pattern.clone());
+            }
+        }
+        None
     }
 
     fn tool_bash(&self, args: &Json) -> Result<String, String> {
@@ -475,8 +924,15 @@ impl ToolRuntime {
             return Err("bash bị tắt (--no-tools hoặc HARNESS_SHELL=0)".to_string());
         }
         let command = required_str(args, "command")?;
-        if let Some(label) = dangerous_command(command) {
+        if let Some(label) = self.denied_command(command) {
             return Err(format!("lệnh bị chặn vì nguy hiểm: {label}"));
+        }
+        if !self.bash_network {
+            if let Some(label) = network_command(command) {
+                return Err(format!(
+                    "lệnh mạng bị chặn vì [tools.bash].network = false: {label}"
+                ));
+            }
         }
         let cwd = match args.get("cwd").and_then(Json::as_str) {
             Some(raw) if !raw.trim().is_empty() => self.resolve(raw)?,
@@ -484,7 +940,7 @@ impl ToolRuntime {
         };
         let timeout_ms = optional_u64(args, "timeoutMs")
             .unwrap_or(self.timeout.as_millis() as u64)
-            .clamp(1_000, 600_000);
+            .clamp(1_000, self.max_timeout.as_millis() as u64);
         let (stdout, stderr, code, timed_out) =
             run_shell(command, &cwd, Duration::from_millis(timeout_ms))?;
         let mut out = String::new();
@@ -506,7 +962,7 @@ impl ToolRuntime {
             code.map(|value| value.to_string())
                 .unwrap_or_else(|| "?".to_string())
         ));
-        Ok(out)
+        Ok(cap_bytes(&out, self.max_output_bytes))
     }
 
     fn tool_glob(&self, args: &Json) -> Result<String, String> {
@@ -526,7 +982,7 @@ impl ToolRuntime {
             })
             .collect();
         matches.sort();
-        matches.truncate(500);
+        matches.truncate(self.glob_max_results);
         if matches.is_empty() {
             return Ok(format!("(không có file khớp {pattern})"));
         }
@@ -566,8 +1022,8 @@ impl ToolRuntime {
         let include = args.get("include").and_then(Json::as_str);
         let case_sensitive = optional_bool(args, "caseSensitive").unwrap_or(false);
         let limit = optional_u64(args, "limit")
-            .unwrap_or(MAX_GREP_MATCHES as u64)
-            .clamp(1, MAX_GREP_MATCHES as u64) as usize;
+            .unwrap_or(self.grep_max_results as u64)
+            .clamp(1, self.grep_max_results as u64) as usize;
         let needle_cmp = if case_sensitive {
             needle.to_string()
         } else {
@@ -834,6 +1290,232 @@ impl ToolRuntime {
 
 // -- helpers -----------------------------------------------------------
 
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let modified = metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(FileStamp {
+        secs: modified.as_secs(),
+        nanos: modified.subsec_nanos(),
+        len: metadata.len(),
+    })
+}
+
+/// Ghi nguyên tử: temp cùng thư mục → fsync → rename. Tránh mất file khi
+/// process chết giữa chừng.
+fn atomic_write(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("đường dẫn không có thư mục cha: {}", path.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|err| format!("không tạo được {}: {err}", parent.display()))?;
+    let counter = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".harness-tmp-{}-{counter}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temp)?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("không ghi được {}: {err}", path.display()));
+    }
+    #[cfg(windows)]
+    {
+        // Windows không rename đè file đang tồn tại.
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    if let Err(err) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("không thay được {}: {err}", path.display()));
+    }
+    Ok(())
+}
+
+fn is_sensitive_env(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    upper.ends_with("_KEY")
+        || upper.ends_with("_TOKEN")
+        || upper.ends_with("_SECRET")
+        || upper.ends_with("_PASSWORD")
+        || upper.ends_with("_PASS")
+        || upper == "GITHUB_TOKEN"
+        || upper == "GH_TOKEN"
+        || upper.starts_with("AWS_")
+        || upper.starts_with("OPENAI_")
+        || upper.starts_with("ANTHROPIC_")
+        || upper.starts_with("OPENROUTER_")
+        || upper.starts_with("KILO_")
+        || upper == "HARNESS_SERVE_SECRET"
+}
+
+/// Không truyền secret trong môi trường cho lệnh model sinh.
+fn sanitize_env(command: &mut Command) {
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        if is_sensitive_env(&name) {
+            command.env_remove(&key);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    // `process_group(0)` đặt pgid = pid; kill số âm để diệt cả nhóm.
+    let _ = Command::new("sh")
+        .arg("-c")
+        .arg(format!("kill -KILL -{pid} 2>/dev/null"))
+        .status();
+}
+
+fn tool_schema(name: &str) -> Option<Json> {
+    let specs = ToolRuntime::specs();
+    specs
+        .as_arr()?
+        .iter()
+        .find(|item| {
+            item.get("function")
+                .and_then(|function| function.get("name"))
+                .and_then(Json::as_str)
+                == Some(name)
+        })
+        .and_then(|item| item.get("function"))
+        .and_then(|function| function.get("parameters"))
+        .cloned()
+}
+
+fn json_type_name(value: &Json) -> &'static str {
+    match value {
+        Json::Null => "null",
+        Json::Bool(_) => "boolean",
+        Json::Num(_) => "number",
+        Json::Str(_) => "string",
+        Json::Arr(_) => "array",
+        Json::Obj(_) => "object",
+    }
+}
+
+fn validate_tool_args(name: &str, args: &Json) -> Result<(), String> {
+    let Some(schema) = tool_schema(name) else {
+        return Ok(());
+    };
+    validate_value(&schema, args, "args")
+}
+
+fn validate_value(schema: &Json, value: &Json, path: &str) -> Result<(), String> {
+    if let Some(expected) = schema.get("type").and_then(Json::as_str) {
+        let ok = match expected {
+            "integer" => value.as_f64().map(|number| number.fract() == 0.0).unwrap_or(false),
+            "number" => value.as_f64().is_some(),
+            "string" => value.as_str().is_some(),
+            "boolean" => value.as_bool().is_some(),
+            "array" => value.as_arr().is_some(),
+            "object" => value.as_obj().is_some(),
+            "null" => matches!(value, Json::Null),
+            _ => true,
+        };
+        if !ok {
+            return Err(format!(
+                "tham số `{path}` phải là {expected} (nhận {})",
+                json_type_name(value)
+            ));
+        }
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Json::as_arr) {
+        if !allowed.iter().any(|item| item == value) {
+            let choices = allowed
+                .iter()
+                .map(|item| json::stringify(item))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "tham số `{path}` phải là một trong: {choices} (nhận {})",
+                json::stringify(value)
+            ));
+        }
+    }
+    if let Some(number) = value.as_f64() {
+        if let Some(min) = schema.get("minimum").and_then(Json::as_f64) {
+            if number < min {
+                return Err(format!("tham số `{path}` phải >= {min}"));
+            }
+        }
+        if let Some(max) = schema.get("maximum").and_then(Json::as_f64) {
+            if number > max {
+                return Err(format!("tham số `{path}` phải <= {max}"));
+            }
+        }
+    }
+    if let Json::Obj(map) = value {
+        let properties = schema.get("properties").and_then(Json::as_obj);
+        if let Some(required) = schema.get("required").and_then(Json::as_arr) {
+            for key in required.iter().filter_map(Json::as_str) {
+                if !map.contains_key(key) {
+                    return Err(format!("thiếu tham số bắt buộc `{path}.{key}`"));
+                }
+            }
+        }
+        if schema.get("additionalProperties").and_then(Json::as_bool) == Some(false) {
+            if let Some(properties) = properties {
+                for key in map.keys() {
+                    if !properties.contains_key(key) {
+                        let mut valid = properties.keys().cloned().collect::<Vec<_>>();
+                        valid.sort();
+                        return Err(format!(
+                            "tham số `{key}` không được hỗ trợ ở `{path}` (hợp lệ: {})",
+                            valid.join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(properties) = properties {
+            for (key, item) in map {
+                if let Some(child) = properties.get(key) {
+                    validate_value(child, item, &format!("{path}.{key}"))?;
+                }
+            }
+        }
+    }
+    if let Json::Arr(items) = value {
+        if let Some(max) = schema.get("maxItems").and_then(Json::as_u64) {
+            if items.len() as u64 > max {
+                return Err(format!(
+                    "tham số `{path}` có {} phần tử, tối đa {max}",
+                    items.len()
+                ));
+            }
+        }
+        if let Some(item_schema) = schema.get("items") {
+            for (index, item) in items.iter().enumerate() {
+                validate_value(item_schema, item, &format!("{path}[{index}]"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn required_str<'a>(args: &'a Json, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(Json::as_str)
@@ -856,16 +1538,48 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     format!("{head}…")
 }
 
-/// Cắt theo byte nhưng không cắt giữa ký tự UTF-8.
+/// Cắt theo byte nhưng không cắt giữa ký tự UTF-8. Giữ cả đầu và cuối để
+/// không đánh mất exit code/thông điệp lỗi ở cuối output.
+fn diff_snapshots(
+    before: &BTreeMap<String, FileStamp>,
+    after: &BTreeMap<String, FileStamp>,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for (path, stamp) in after {
+        if before.get(path) != Some(stamp) {
+            changed.push(path.clone());
+        }
+    }
+    for path in before.keys() {
+        if !after.contains_key(path) {
+            changed.push(path.clone());
+        }
+    }
+    changed.sort();
+    changed.dedup();
+    changed
+}
+
 fn cap_bytes(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    let head_limit = limit.saturating_mul(70) / 100;
+    let tail_limit = limit.saturating_sub(head_limit);
+    let mut head_end = head_limit;
+    while head_end > 0 && !text.is_char_boundary(head_end) {
+        head_end -= 1;
     }
-    format!("{}\n… [truncated]\n", &text[..end])
+    let mut tail_start = text.len().saturating_sub(tail_limit);
+    while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    format!(
+        "{}\n… [truncated {} bytes] …\n{}",
+        &text[..head_end],
+        text.len().saturating_sub(limit),
+        &text[tail_start..]
+    )
 }
 
 fn preview_text(text: &str, limit: usize) -> String {
@@ -1307,6 +2021,24 @@ fn walk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), St
     Ok(())
 }
 
+/// Khớp mẫu `deny_paths`: exact name, prefix thư mục (kết thúc `/`), hoặc glob.
+fn deny_path_matches(pattern: &str, relative: &str) -> bool {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        return false;
+    }
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    if let Some(prefix) = pattern.strip_suffix('/') {
+        return relative == prefix
+            || relative.starts_with(&format!("{prefix}/"))
+            || relative.split('/').any(|component| component == prefix);
+    }
+    if pattern.contains('*') || pattern.contains('?') {
+        return glob_match(pattern, relative) || glob_match(pattern, name);
+    }
+    relative == pattern || name == pattern || relative.starts_with(&format!("{pattern}/"))
+}
+
 /// Glob hỗ trợ `**`, `*`, `?` trên path tương đối dạng `/`.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     // Windows dùng `\` làm phân cách; chuẩn hoá để cùng một pattern chạy mọi nơi.
@@ -1397,10 +2129,113 @@ pub fn dangerous_command(command: &str) -> Option<&'static str> {
     None
 }
 
+/// Phát hiện lệnh có khả năng ra mạng khi `[tools.bash].network = false`.
+/// Chỉ xét chương trình đầu mỗi đoạn lệnh (và `sh -c`/`bash -c`) để tránh
+/// chặn nhầm chữ "curl" trong `echo`.
+fn network_command(command: &str) -> Option<String> {
+    const CLIENTS: &[&str] = &[
+        "curl", "wget", "nc", "ncat", "netcat", "ssh", "scp", "sftp", "telnet", "ftp",
+        "socat", "ping", "ping6", "traceroute", "dig", "nslookup", "host", "aria2c",
+    ];
+    let segments: Vec<&str> = command
+        .split(['\n', ';', '&', '|', '(', ')'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    for segment in segments {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let mut index = 0;
+        while index < tokens.len() {
+            let token = tokens[index];
+            let is_assign = token
+                .split_once('=')
+                .map(|(name, _)| {
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                })
+                .unwrap_or(false);
+            if is_assign || matches!(token, "env" | "command" | "exec" | "time" | "nice") {
+                index += 1;
+                continue;
+            }
+            break;
+        }
+        if index >= tokens.len() {
+            continue;
+        }
+        let program = tokens[index]
+            .rsplit('/')
+            .next()
+            .unwrap_or(tokens[index])
+            .trim_matches(|ch| ch == '"' || ch == '\'')
+            .to_ascii_lowercase();
+        if CLIENTS.contains(&program.as_str()) {
+            return Some(program);
+        }
+        let rest = &tokens[index + 1..];
+        let sub = rest.iter().find(|item| !item.starts_with('-'));
+        let sub = sub.map(|item| item.to_ascii_lowercase());
+        let network: Option<String> = match program.as_str() {
+            "git" => matches!(
+                sub.as_deref(),
+                Some("clone" | "fetch" | "pull" | "push" | "ls-remote")
+            )
+            .then(|| format!("git {}", sub.clone().unwrap_or_default())),
+            "npm" | "pnpm" | "yarn" | "bun" => matches!(
+                sub.as_deref(),
+                Some("install" | "i" | "add" | "update" | "upgrade")
+            )
+            .then(|| format!("{program} {}", sub.clone().unwrap_or_default())),
+            "pip" | "pip3" => matches!(sub.as_deref(), Some("install" | "download"))
+                .then(|| format!("{program} {}", sub.clone().unwrap_or_default())),
+            "uv" => (matches!(sub.as_deref(), Some("add") | Some("sync"))
+                || segment.contains("pip install"))
+            .then(|| format!("uv {}", sub.clone().unwrap_or_default())),
+            "cargo" => matches!(
+                sub.as_deref(),
+                Some("install" | "fetch" | "search" | "publish" | "update")
+            )
+            .then(|| format!("cargo {}", sub.clone().unwrap_or_default())),
+            "go" => matches!(sub.as_deref(), Some("get" | "install"))
+                .then(|| format!("go {}", sub.clone().unwrap_or_default())),
+            "apt" | "apt-get" | "pkg" | "apk" | "dnf" | "yum" | "zypper" => matches!(
+                sub.as_deref(),
+                Some("install" | "update" | "upgrade" | "add")
+            )
+            .then(|| format!("{program} {}", sub.clone().unwrap_or_default())),
+            "gem" | "composer" => matches!(
+                sub.as_deref(),
+                Some("install" | "require" | "update")
+            )
+            .then(|| format!("{program} {}", sub.clone().unwrap_or_default())),
+            "docker" => matches!(sub.as_deref(), Some("pull" | "push" | "login"))
+                .then(|| format!("docker {}", sub.clone().unwrap_or_default())),
+            "sh" | "bash" | "zsh" => {
+                let after_c = rest
+                    .iter()
+                    .position(|item| *item == "-c")
+                    .and_then(|at| rest.get(at + 1))
+                    .copied()
+                    .unwrap_or("")
+                    .trim_matches(|ch| ch == '"' || ch == '\'');
+                network_command(after_c).map(|inner| format!("{program} -c {inner}"))
+            }
+            _ => None,
+        };
+        if network.is_some() {
+            return network;
+        }
+    }
+    None
+}
+
 #[cfg(not(windows))]
 fn shell_command(command: &str) -> Command {
     let mut shell = Command::new("sh");
     shell.arg("-c").arg(command);
+    sanitize_env(&mut shell);
     shell
 }
 
@@ -1411,6 +2246,7 @@ fn shell_command(command: &str) -> Command {
     shell
         .arg("/C")
         .arg(format!("chcp 65001>nul & {command}"));
+    sanitize_env(&mut shell);
     shell
 }
 
@@ -1437,6 +2273,11 @@ fn run_shell(
     timeout: Duration,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut shell = shell_command(command);
+    #[cfg(unix)]
+    {
+        // Tạo process group riêng để timeout có thể kill cả cây tiến trình.
+        shell.process_group(0);
+    }
     let mut child = shell
         .current_dir(cwd)
         .stdin(Stdio::null())
@@ -1462,7 +2303,10 @@ fn run_shell(
         match child.try_wait().map_err(|err| err.to_string())? {
             Some(status) => break Some(status),
             None if Instant::now() >= deadline => {
+                let pid = child.id();
                 let _ = child.kill();
+                #[cfg(unix)]
+                kill_process_group(pid);
                 timed_out = true;
                 break child.wait().ok();
             }
@@ -1536,7 +2380,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("harness-tools-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
-        ToolRuntime::new(&root, true).unwrap()
+        let mut tools = ToolRuntime::new(&root, true).unwrap();
+        // Test không có UI; handler luôn đồng ý để kiểm tra luồng tool.
+        tools.set_approval("full-auto", Some(Box::new(|_, _| true)));
+        tools
     }
 
     fn args(pairs: &[(&str, Json)]) -> Json {
@@ -1841,5 +2688,186 @@ mod tests {
         let specs = json::stringify(&tools.specs_for());
         assert!(!specs.contains("\"search\""), "{specs}");
         assert!(!specs.contains("\"fetch\""), "{specs}");
+    }
+
+    #[test]
+    fn rejects_unknown_and_wrong_typed_args() {
+        let mut tools = runtime("schema");
+        let wrong_type = tools.execute("read", &args(&[("path", Json::Num(1.0))]));
+        assert!(!wrong_type.ok);
+        assert!(
+            wrong_type.output.contains("path") && wrong_type.output.contains("string"),
+            "{}",
+            wrong_type.output
+        );
+
+        let unknown = tools.execute(
+            "write",
+            &args(&[
+                ("path", s("a.txt")),
+                ("content", s("x")),
+                ("timeout_ms", Json::Num(1.0)),
+            ]),
+        );
+        assert!(!unknown.ok);
+        assert!(
+            unknown.output.contains("timeout_ms") && unknown.output.contains("không được hỗ trợ"),
+            "{}",
+            unknown.output
+        );
+    }
+
+    #[test]
+    fn edit_requires_read_and_rejects_stale_content() {
+        let mut tools = runtime("read-before-edit");
+        let path = tools.root.join("a.txt");
+        fs::write(&path, "một\nhai\n").unwrap();
+
+        let blind = tools.execute(
+            "edit",
+            &args(&[("path", s("a.txt")), ("oldString", s("hai")), ("newString", s("ba"))]),
+        );
+        assert!(!blind.ok, "{}", blind.output);
+        assert!(blind.output.contains("read"), "{}", blind.output);
+
+        let read = tools.execute("read", &args(&[("path", s("a.txt"))]));
+        assert!(read.ok, "{}", read.output);
+
+        // Sửa ngoài phiên sau khi read: hash lệch, phải đọc lại.
+        fs::write(&path, "một\nhai\nba\n").unwrap();
+        let stale = tools.execute(
+            "edit",
+            &args(&[("path", s("a.txt")), ("oldString", s("hai")), ("newString", s("bốn"))]),
+        );
+        assert!(!stale.ok, "{}", stale.output);
+        assert!(stale.output.contains("đã thay đổi"), "{}", stale.output);
+    }
+
+    #[test]
+    fn write_requires_read_for_existing_file() {
+        let mut tools = runtime("write-overwrite");
+        fs::write(tools.root.join("old.txt"), "x").unwrap();
+        let blind = tools.execute(
+            "write",
+            &args(&[("path", s("old.txt")), ("content", s("y"))]),
+        );
+        assert!(!blind.ok, "{}", blind.output);
+        assert!(blind.output.contains("read"), "{}", blind.output);
+
+        let read = tools.execute("read", &args(&[("path", s("old.txt"))]));
+        assert!(read.ok, "{}", read.output);
+        let allowed = tools.execute(
+            "write",
+            &args(&[("path", s("old.txt")), ("content", s("y"))]),
+        );
+        assert!(allowed.ok, "{}", allowed.output);
+    }
+
+    #[test]
+    fn disabled_tool_is_rejected_and_hidden_from_specs() {
+        let mut tools = runtime("disabled-tool");
+        tools.disabled_tools.insert("write".to_string());
+        let result = tools.execute(
+            "write",
+            &args(&[("path", s("a.txt")), ("content", s("x"))]),
+        );
+        assert!(!result.ok, "{}", result.output);
+        assert!(result.output.contains("bị tắt"), "{}", result.output);
+        let specs = json::stringify(&tools.specs_for());
+        assert!(!specs.contains("\"name\":\"write\""), "{specs}");
+    }
+
+    #[test]
+    fn custom_deny_commands_block_bash() {
+        let mut tools = runtime("deny-commands");
+        tools.deny_commands = vec!["echo forbidden".to_string()];
+        let result = tools.execute(
+            "bash",
+            &args(&[("command", s("echo forbidden"))]),
+        );
+        assert!(!result.ok, "{}", result.output);
+        assert!(result.output.contains("bị chặn"), "{}", result.output);
+    }
+
+    #[test]
+    fn network_command_detection_is_segment_aware() {
+        assert_eq!(network_command("curl https://x").as_deref(), Some("curl"));
+        assert_eq!(
+            network_command("git status && git clone https://x").as_deref(),
+            Some("git clone")
+        );
+        assert_eq!(
+            network_command("sh -c 'wget https://x'").as_deref(),
+            Some("sh -c wget")
+        );
+        assert!(network_command("echo curl wget").is_none());
+        assert!(network_command("git status").is_none());
+        assert!(network_command("npm run build").is_none());
+        assert_eq!(
+            network_command("npm install").as_deref(),
+            Some("npm install")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_rejected_by_default() {
+        use std::os::unix::fs::symlink;
+        let mut tools = runtime("symlink");
+        fs::write(tools.root.join("real.txt"), "x").unwrap();
+        symlink("real.txt", tools.root.join("link.txt")).unwrap();
+        let err = tools.resolve("link.txt").unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        tools.follow_symlinks = true;
+        assert!(tools.resolve("link.txt").is_ok());
+        let _ = fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
+    fn write_and_edit_create_rollback_checkpoints() {
+        let mut tools = runtime("checkpoint");
+        let store = std::env::temp_dir().join(format!(
+            "harness-checkpoint-store-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&store);
+        tools.set_checkpoint(store.clone(), "ses_checkpoint".to_string());
+
+        let write = tools.execute(
+            "write",
+            &args(&[("path", s("a.txt")), ("content", s("một\nhai\n"))]),
+        );
+        assert!(write.ok, "{}", write.output);
+        let read = tools.execute("read", &args(&[("path", s("a.txt"))]));
+        assert!(read.ok, "{}", read.output);
+        let edit = tools.execute(
+            "edit",
+            &args(&[("path", s("a.txt")), ("oldString", s("hai")), ("newString", s("ba"))]),
+        );
+        assert!(edit.ok, "{}", edit.output);
+
+        let listed = crate::checkpoint::list(&store, Some("ses_checkpoint"));
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        let (count, actions) =
+            crate::checkpoint::restore(&store, "ses_checkpoint", 2).unwrap();
+        assert_eq!(count, 2, "{actions:?}");
+        assert!(!tools.root.join("a.txt").exists(), "{actions:?}");
+        let _ = fs::remove_dir_all(&tools.root);
+        let _ = fs::remove_dir_all(&store);
+    }
+
+    #[test]
+    fn bash_changes_are_reported_for_verifier() {
+        let mut tools = runtime("bash-fs");
+        let result = tools.execute(
+            "bash",
+            &args(&[("command", s("printf x > sinh-ra.txt"))]),
+        );
+        assert!(result.ok, "{}", result.output);
+        let changes = tools.take_fs_changes();
+        assert!(
+            changes.iter().any(|path| path == "sinh-ra.txt"),
+            "{changes:?}"
+        );
     }
 }

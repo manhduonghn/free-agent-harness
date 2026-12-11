@@ -113,10 +113,12 @@ mà không cần thêm một request tóm tắt.
 | Dấu hiệu | Gợi ý |
 | --- | --- |
 | `Cargo.toml` / `rust/Cargo.toml` | `cargo test --workspace`, `cargo build` |
-| `pyproject.toml`, `setup.py`, `tests/` | `cargo test --workspace` |
-| `package.json` | `npm test`, `npm run build` |
+| `pyproject.toml`, `setup.py`, `pytest.ini`, `tests/` | `pytest -q` / `python -m pytest -q` / `uv run pytest -q` |
+| `package.json` | `npm test`, `pnpm test`, `yarn test`, `bun test` (theo lockfile) |
 | `go.mod` | `go test ./...` |
 | `Makefile` | `make test` |
+| `gradlew`, `pom.xml`, `build.gradle` | `./gradlew test`, `mvn -q test`, `gradle test` |
+| `*.csproj`, `CTestTestfile.cmake`, `composer.json`, `Rakefile` | `dotnet test`, `ctest`, `phpunit`/`composer test`, `bundle exec rake test` |
 | `.github/workflows/` | xem CI để biết lệnh chính thức |
 
 Đây chỉ là gợi ý; luật trong `AGENTS.md` vẫn có ưu tiên cao hơn.

@@ -88,19 +88,20 @@ Quy tắc:
 
 ## 4. Compaction và trí nhớ nhiều tầng
 
-Code: `harness/context.py` + `harness/memory.py`. Memory lưu trong
-`$HARNESS_HOME/memory.sqlite3` (mặc định
-`~/.local/share/free-harness/memory.sqlite3`), bật/tắt bằng `[memory]` trong
-`config/harness.toml`.
+Code: `rust/crates/harness-host/src/memory.rs`. Memory lưu trong
+`$HARNESS_HOME/memory.json` (mặc định
+`~/.local/share/free-harness/memory.json`), bật/tắt bằng `[memory]` trong
+`config/harness.toml`. Bản Rust dùng JSON thay vì SQLite để không cần crate
+ngoài trên Android; tìm kiếm bằng từ khoá + vector hashing trong bộ nhớ.
 
 ### 4.1 Bốn tầng
 
 | Tầng | Nội dung | Nơi lưu |
 | --- | --- | --- |
-| **L0 — Active context** | Yêu cầu hiện tại, tool result gần nhất, bước đang chạy | Dựng lại mỗi lượt từ session, không lưu DB |
-| **L1 — Working memory** | Mục tiêu, kế hoạch, quyết định, TODO, lỗi đang xử lý, file đã sửa | SQLite, cập nhật tăng dần từ event log |
-| **L2 — Episodic memory** | Tóm tắt phần lịch sử đã nén, kinh nghiệm phiên trước | SQLite (mỗi phiên một summary, upsert) |
-| **L3 — Semantic memory** | Kiến thức/quy tắc dự án, sự kiện dài hạn | SQLite, tìm kiếm từ khóa + vector |
+| **L0 — Active context** | Yêu cầu hiện tại, tool result gần nhất, bước đang chạy | Dựng lại mỗi lượt từ session, không lưu file |
+| **L1 — Working memory** | Mục tiêu, kế hoạch, quyết định, TODO, lỗi đang xử lý, file đã sửa | `memory.json`, cập nhật tăng dần từ event log |
+| **L2 — Episodic memory** | Tóm tắt phần lịch sử đã nén, kinh nghiệm phiên trước | `memory.json` (mỗi phiên một summary, upsert) |
+| **L3 — Semantic memory** | Kiến thức/quy tắc dự án, sự kiện dài hạn | `memory.json`, tìm kiếm từ khóa + vector |
 
 L0–L3 được chèn vào system prompt trong mục "Trí nhớ nhiều tầng (tự động)",
 giới hạn bởi `memory.max_context_tokens` (mặc định 1600) và tối đa 40% ngân sách
@@ -221,7 +222,7 @@ Không bật retrieval ở MVP; chỉ dùng `grep`/`glob`.
 │       ├── events.jsonl
 │       ├── meta.json
 │       └── blobs/            # output lớn, file snapshot
-├── memory.sqlite3            # L1/L2/L3 (FTS5 + vector hashing)
+├── memory.json               # L1/L2/L3 (keyword + vector hashing)
 └── index.sqlite              # tuỳ chọn
 ```
 
@@ -296,12 +297,12 @@ Vì session là event log:
 - [x] Budget tính theo `model.context`, `max_output` và safety margin.
 - [x] Compaction không cắt yêu cầu hiện tại.
 - [x] Tóm tắt giữ mục tiêu, quyết định, TODO, lỗi chưa xử lý.
-- [x] Memory L1/L2/L3 lưu SQLite, có tìm kiếm từ khóa trước + vector sau.
+- [x] Memory L1/L2/L3 lưu `memory.json` (JSON, không cần SQLite), có tìm kiếm từ khóa trước + vector sau.
 - [x] Có API cập nhật/xoá/prune memory lỗi thời.
 - [ ] Budget tính cả tool schema + system prompt theo tokenizer thật (hiện ước lượng).
-- [ ] Tool output luôn có dấu hiệu truncation.
-- [ ] `reasoning` không bị gửi lại mặc định.
-- [ ] Session replay được từ JSONL.
+- [x] Tool output luôn có dấu hiệu truncation (read cắt dòng có marker; tool output cắt đầu+cuối).
+- [x] Session replay được từ JSONL (`harness replay`), có `rollback` cho file bị `write`/`edit`.
+- [x] `[logging].redact_secrets` và `keep_blobs` được thực thi; `keep_blobs = false` thay blob > 8K bằng marker.
+- [x] `reasoning` không bị gửi lại mặc định.
 - [ ] Usage khớp với header/`usage` của provider (sai số < 5%).
-- [ ] Blob lớn không nhét vào event.
 - [ ] Có lock chống hai process ghi cùng session.
