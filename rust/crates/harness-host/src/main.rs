@@ -2,7 +2,8 @@
 //!
 //! Đã có: chọn model free + fallback + health dùng chung file với prototype
 //! OpenAI-compatible thật (JSON/SSE), vòng lặp agent với
-//! tool runtime (read/write/edit/bash/glob/ls/grep/todo), CLI `run`/`serve`,
+//! tool runtime (read/write/edit/bash/glob/ls/grep/todo, search/fetch có kiểm soát
+//! mạng), CLI `run`/`serve`,
 //! và compute core Rust (cosine top-k + softmax) tích hợp trong binary.
 //!
 //! Xem `rust/README.md`.

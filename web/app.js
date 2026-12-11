@@ -127,6 +127,8 @@ function toolLabel(name, input) {
     bash: ["\u{1F4BB}", "Ch\u1EA1y shell", cmdShort],
     glob: ["\u{1F50E}", "T\xECm file", String(inp.pattern || "")],
     grep: ["\u{1F50D}", "T\xECm n\u1ED9i dung", String(inp.pattern || "")],
+    search: ["\u{1F50E}", "T\xECm web", String(inp.query || "")],
+    fetch: ["\u{1F310}", "T\u1EA3i URL", String(inp.url || "")],
     ls: ["\u{1F4C1}", "Li\u1EC7t k\xEA", shortPath || path || "."],
     todo: ["\u2611\uFE0F", "C\u1EADp nh\u1EADt vi\u1EC7c", ""],
     question: ["\u2753", "H\u1ECFi ng\u01B0\u1EDDi d\xF9ng", String(inp.question || "")],

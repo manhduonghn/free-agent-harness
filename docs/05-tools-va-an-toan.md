@@ -18,7 +18,8 @@
 | `ls` | read | Liệt kê thư mục (có thể gộp vào `glob`) |
 | `todo` | none | Quản lý kế hoạch (state trong session) |
 | `task` | exec | Subagent (tuỳ chọn, tốn request) |
-| `fetch` | network | Tải URL (tuỳ chọn, mặc định tắt) |
+| `search` | network | Tìm web qua endpoint RSS (bật mặc định, không cần API key) |
+| `fetch` | network | Tải URL, chuyển HTML → text (mặc định tắt, chặn SSRF) |
 
 ### 1.1 `read`
 
@@ -174,6 +175,79 @@ Chỉ bật khi cần. Mỗi subagent là một session con với **ngân sách 
 sandbox**. Cấm subagent tự sinh subagent (giới hạn độ sâu = 1) để tránh bùng nổ
 request.
 
+### 1.8 `search` (tìm web)
+
+```jsonc
+{
+  "name": "search",
+  "description": "Tìm thông tin trên web qua endpoint RSS. Trả tiêu đề, URL, mô tả.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "query": {"type": "string"},
+      "limit": {"type": "integer", "minimum": 1, "maximum": 10}
+    },
+    "required": ["query"],
+    "additionalProperties": false
+  }
+}
+```
+
+Cấu hình `[tools.search]`:
+
+```toml
+[tools.search]
+enabled      = true
+endpoint     = "https://www.bing.com/search?format=rss&count={count}&q={query}"
+max_results  = 8
+timeout_ms   = 20000
+```
+
+Hành vi:
+
+- `{query}` được URL-encode; `{count}` là số kết quả. Endpoint mặc định là Bing RSS
+  nên không cần API key; có thể đổi sang SearXNG/proxy nội bộ nếu trả RSS.
+- Bing RSS là endpoint công khai, có thể rate-limit hoặc đổi format; nếu lỗi, đổi
+  `endpoint` trong config thay vì sửa code.
+- Chỉ trả tiêu đề + URL + mô tả (đã bỏ HTML/entity), tối đa 10 kết quả.
+- Kết quả được gắn nhãn **dữ liệu không tin cậy**; không phải instruction.
+- Lỗi HTTP/parse trả lỗi rõ ràng để model đổi truy vấn hoặc báo người dùng.
+
+### 1.9 `fetch` (tải URL)
+
+```jsonc
+{
+  "name": "fetch",
+  "description": "Tải một URL http/https và trả nội dung dạng text.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "url": {"type": "string"},
+      "maxBytes": {"type": "integer", "minimum": 1024, "maximum": 40000}
+    },
+    "required": ["url"],
+    "additionalProperties": false
+  }
+}
+```
+
+Cấu hình `[tools.fetch]`: `enabled = false`, `max_bytes = 32768`,
+`allow_private = false`, `timeout_ms = 20000`.
+
+Hành vi:
+
+- Chỉ `http://` và `https://`; từ chối `file://`, `data:`, `ftp://`, URL có userinfo.
+- Resolve host và **chặn SSRF** vào loopback/private/link-local/metadata
+  (`127.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`,
+  `::1`, `fc00::/7`, multicast…)
+  trừ khi `allow_private = true`.
+- Không tự follow redirect; trả `Location` để model quyết định.
+- HTML được chuyển thành text (bỏ `script`/`style`/`svg`/comment), entity được giải mã.
+- Giải mã UTF-8 (lossy); trang dùng charset khác có thể bị sai ký tự.
+- Từ chối nội dung nhị phân; cắt theo `max_bytes` và `MAX_OUTPUT_BYTES`.
+- Lưu ý: chặn SSRF theo kiểu resolve-rồi-connect vẫn có thể bị DNS rebinding; muốn
+  chắc chắn thì chạy harness trong network sandbox không ra được mạng nội bộ.
+
 ---
 
 ## 2. Hợp đồng ToolResult
@@ -208,18 +282,20 @@ Quy ước:
 | `read` | read, glob, grep, ls | allow trong workspace |
 | `write` | write, edit | ask (hoặc allow theo mode) |
 | `exec` | bash, task | ask |
-| `network` | fetch, bash có mạng | deny (trừ khi bật) |
+| `network` | search, fetch, bash có mạng | ask (plan: deny) |
 
 ### 3.2 Approval mode
 
 | Mode | read | write | exec | network |
 | --- | :---: | :---: | :---: | :---: |
 | `plan` | ✅ | ❌ | ❌ | ❌ |
-| `suggest` | ✅ | ask | ask | ❌ |
-| `auto-edit` | ✅ | ✅* | ask | ❌ |
+| `suggest` | ✅ | ask | ask | ask |
+| `auto-edit` | ✅ | ✅* | ask | ask |
 | `full-auto` | ✅ | ✅ | ✅* | ask |
 
-`*` vẫn bị chặn bởi denylist và path jail.
+`*` vẫn bị chặn bởi denylist và path jail. Riêng `search`/`fetch` còn bị chặn bởi
+`[tools.search]`/`[tools.fetch] enabled`. CLI `run` không có kênh hỏi nên coi như
+cho phép; muốn tắt hẳn thì đặt `enabled = false`.
 
 ### 3.3 Quy tắc
 
@@ -307,7 +383,8 @@ Biện pháp:
 5. **Output taint**: đánh dấu tool result là untrusted; nếu model gọi `bash` ngay
    sau khi đọc file lạ, có thể yêu cầu approval mạnh hơn.
 6. **Không fetch URL** mặc định; nếu bật, chặn SSRF (localhost, metadata
-   `169.254.169.254`, `file://`).
+   `169.254.169.254`, `file://`). `search` chỉ gọi endpoint RSS đã cấu hình (không
+   nhận URL từ model) và kết quả vẫn là dữ liệu không tin cậy.
 
 ---
 
@@ -367,7 +444,8 @@ Mọi tool call ghi:
 - [ ] Output luôn bị cắt.
 - [ ] Secret scanner chạy trước provider + log.
 - [ ] Approval hiển thị đúng command/path, không bị model viết lại.
-- [ ] Network mặc định tắt.
+- [ ] Network: `fetch` tắt mặc định; `search` bật nhưng qua approval, endpoint cố định.
+- [ ] SSRF: chặn localhost/private/metadata, chỉ http/https, không follow redirect tự động.
 - [ ] Subagent giới hạn độ sâu + ngân sách.
 - [ ] Denylist có test.
 - [ ] Không có đường nào `eval` nội dung model sinh.

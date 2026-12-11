@@ -58,6 +58,14 @@ max_results = 200
 enabled = true
 max_results = 100
 
+[tools.search]
+enabled          = true
+# Endpoint RSS; {query} và {count} sẽ được thay tự động.
+# Có thể đổi sang SearXNG nếu instance trả RSS, hoặc proxy nội bộ.
+endpoint         = "https://www.bing.com/search?format=rss&count={count}&q={query}"
+max_results      = 8              # 1..10
+timeout_ms       = 20000
+
 [tools.bash]
 enabled            = true
 timeout_ms         = 120000
@@ -87,6 +95,7 @@ max_steps        = 15
 enabled          = false
 max_bytes        = 32768
 allow_private    = false          # chặn SSRF vào localhost/metadata
+timeout_ms       = 20000
 
 [sandbox]
 workspace        = "."

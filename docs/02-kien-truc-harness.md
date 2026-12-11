@@ -41,6 +41,7 @@ Mục tiêu: một lõi nhỏ, hợp đồng rõ, có thể thay provider và to
 │                         TOOL RUNTIME                                 │
 │  registry · JSON Schema validate · permission gate · sandbox         │
 │  read · write · edit · bash · glob · grep · todo · task              │
+│  search · fetch (mạng, qua approval + SSRF guard)                    │
 └───────────────────────────────┬──────────────────────────────────────┘
                                 │
                     filesystem · shell · network

@@ -3,7 +3,8 @@
 Host production nằm trong thư mục này.
 
 > Đã có: provider OpenAI-compatible (JSON + SSE), vòng lặp agent với tool
-> `read/write/edit/bash/glob/ls/grep/todo/question`, router free + health,
+> `read/write/edit/bash/glob/ls/grep/todo/question` + `search/fetch` (mạng, có
+> approval + SSRF guard), router free + health,
 > session JSONL, web UI nhúng trong binary, memory L1-L3, verify engine, và
 > compute core Rust (cosine top-k + softmax) tích hợp trong binary.
 
@@ -37,7 +38,9 @@ Gọi provider HTTPS cần binary `curl` trong PATH. Muốn dùng model server n
 ## Cấu hình
 
 - `config/providers.toml` — danh sách provider/model.
-- `config/harness.toml` — agent/context/permissions/verify/memory.
+- `config/harness.toml` — agent/context/permissions/verify/memory/tools.
+  `[tools.search]` bật tìm web qua RSS (mặc định Bing, không cần API key);
+  `[tools.fetch]` mặc định tắt, bật khi cần đọc URL (có chặn SSRF).
 - Env: `HARNESS_API_KEY`, `HARNESS_MODEL`, `HARNESS_BASE_URL`, `HARNESS_MAX_STEPS`,
   `HARNESS_HEALTH`, `HARNESS_ALLOW_PAID`, `HARNESS_SHELL`, `HARNESS_MEMORY`,
   `HARNESS_VERIFY*`.

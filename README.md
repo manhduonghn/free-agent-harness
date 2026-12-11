@@ -10,7 +10,8 @@ cấp API ổn định để viết chat app native trong môi trường Android
 > **Execution Verification Engine** (chặn kết luận khi chưa test/đọc diff, phát hiện
 > lặp tool, không tiến triển, regression),
 > và **`harness serve` với API native cho chat app**. Có `run`/`serve`/`models`/`health`/`memory`/`doctor`,
-> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/glob/ls/grep/todo),
+> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/glob/ls/grep/todo,
+> search/fetch có kiểm soát mạng),
 > router + health dùng chung file, session JSONL dùng chung, và
 > **UI web JS thuần** (`web/index.html` + `web/app.js`, không cần Node/build) nhúng trong binary.
 > Mục tiêu tiếp theo, xem [`docs/10-web-ui.md`](docs/10-web-ui.md).

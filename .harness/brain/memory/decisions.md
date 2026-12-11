@@ -90,3 +90,18 @@
   approval khi tự chạy shell.
 - Hệ quả: `cargo test --workspace` 72 test pass, không warning; memory Rust không đọc
   chung file SQLite với ; providers.toml và compaction bằng model vẫn còn thiếu.
+
+## 2026-12-11 — Thêm tool mạng `search` + `fetch` (Bing RSS, có SSRF guard)
+
+- Bối cảnh: người dùng yêu cầu harness tự tìm thông tin/hướng dẫn bên ngoài.
+- Lựa chọn:
+  - `search`: gọi endpoint RSS cấu hình `[tools.search]`, mặc định Bing RSS
+    (`format=rss`, không cần API key), thay `{query}`/`{count}`, tối đa 10 kết quả.
+  - `fetch`: GET URL http/https, chuyển HTML → text; mặc định tắt; chặn SSRF
+    (loopback/private/link-local/metadata) trừ khi `allow_private = true`.
+  - Cả hai đi qua approval `network`; schema bị ẩn khi `enabled = false`.
+  - Không thêm crate; dùng `http::Transport` (curl/TCP) và cắt output theo byte.
+- Lý do: đáp ứng yêu cầu tìm kiếm mà không phụ thuộc API key/dịch vụ trả phí;
+  giữ nguyên triết lý zero-dependency và thận trọng với mạng rộng.
+- Hệ quả: `search` dùng được ngay; `fetch` phải bật trong config. Chưa kiểm chứng
+  compile/test trong phiên này vì môi trường không có `cargo` (ghi rõ ở báo cáo).

@@ -147,7 +147,7 @@ pub fn run(
         ]),
     ];
     let tool_specs = if config.tools {
-        Some(ToolRuntime::specs())
+        Some(tools.specs_for())
     } else {
         None
     };
@@ -373,7 +373,7 @@ pub fn run_session_with_content(
     let _ = memory.prune_default();
 
     let tool_specs = if config.tools {
-        Some(ToolRuntime::specs())
+        Some(tools.specs_for())
     } else {
         None
     };

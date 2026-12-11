@@ -12,7 +12,7 @@
     },
     "name": {
       "type": "string",
-      "enum": ["read", "write", "edit", "bash", "glob", "grep", "ls", "todo", "task"]
+      "enum": ["read", "write", "edit", "bash", "glob", "grep", "ls", "todo", "task", "search", "fetch"]
     },
     "arguments": {
       "type": "object",

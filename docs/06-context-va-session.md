@@ -175,7 +175,8 @@ tool result giả:
 | `grep` | tối đa 100 match; kèm `... N more` |
 | `bash` | head 16KB + tail 16KB, chèn `[...truncated...]` |
 | `glob` | tối đa 200 path |
-| `fetch` | tối đa 32KB, chuyển HTML → text |
+| `search` | tối đa 10 kết quả RSS (title + URL + snippet) |
+| `fetch` | tối đa `max_bytes` (mặc định 32KB, trần 120KB), chuyển HTML → text |
 
 Nếu output bị cắt, **nói rõ** trong text trả cho model:
 

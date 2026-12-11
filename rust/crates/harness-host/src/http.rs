@@ -23,6 +23,8 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// Ghi đè timeout của transport (tool search/fetch cần giới hạn riêng).
+    pub timeout: Option<Duration>,
 }
 
 impl Request {
@@ -32,6 +34,7 @@ impl Request {
             url: url.to_string(),
             headers: Vec::new(),
             body: None,
+            timeout: None,
         }
     }
 
@@ -42,6 +45,11 @@ impl Request {
 
     pub fn body(mut self, body: Vec<u8>) -> Self {
         self.body = Some(body);
+        self
+    }
+
+    pub fn timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
         self
     }
 }
@@ -80,6 +88,21 @@ impl Response {
         self.body
             .read_to_end(&mut buffer)
             .map_err(|err| format!("đọc body lỗi: {err}"))?;
+        Ok(buffer)
+    }
+
+    /// Đọc tối đa `limit` byte; dùng cho tool mạng để không tải cả trang lớn.
+    pub fn read_all_capped(&mut self, limit: usize) -> Result<Vec<u8>, String> {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 8_192];
+        while buffer.len() < limit {
+            let take = (limit - buffer.len()).min(chunk.len());
+            match self.body.read(&mut chunk[..take]) {
+                Ok(0) => break,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                Err(err) => return Err(format!("đọc body lỗi: {err}")),
+            }
+        }
         Ok(buffer)
     }
 
@@ -218,16 +241,17 @@ impl Transport for TcpTransport {
                 request.url
             ));
         }
+        let timeout = request.timeout.unwrap_or(self.timeout);
         let address = (url.host.as_str(), url.port)
             .to_socket_addrs()
             .map_err(|err| format!("không resolve được {}: {err}", url.host))?
             .next()
             .ok_or_else(|| format!("không có địa chỉ cho {}", url.host))?;
-        let mut stream = TcpStream::connect_timeout(&address, self.timeout)
+        let mut stream = TcpStream::connect_timeout(&address, timeout)
             .map_err(|err| format!("không kết nối được {address}: {err}"))?;
         stream
-            .set_read_timeout(Some(self.timeout))
-            .and_then(|_| stream.set_write_timeout(Some(self.timeout)))
+            .set_read_timeout(Some(timeout))
+            .and_then(|_| stream.set_write_timeout(Some(timeout)))
             .map_err(|err| format!("set timeout lỗi: {err}"))?;
 
         let mut head = format!(
@@ -285,6 +309,7 @@ impl CurlTransport {
     }
 
     fn build(&self, request: &Request) -> Command {
+        let timeout = request.timeout.unwrap_or(self.timeout);
         let mut command = Command::new(&self.program);
         command
             .arg("-sS")
@@ -294,7 +319,7 @@ impl CurlTransport {
             .arg("-X")
             .arg(&request.method)
             .arg("--max-time")
-            .arg(self.timeout.as_secs().max(1).to_string())
+            .arg(timeout.as_secs().max(1).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

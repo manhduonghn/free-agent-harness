@@ -65,6 +65,19 @@
         "Auto test vẫn chỉ chạy ở full-auto để không vượt quyền auto-edit/suggest."
       ],
       "outcome": "Rust đọc config/harness.toml, có memory L1–L3 lưu JSON và CLI memory; providers.toml và compaction bằng model vẫn là giới hạn còn lại."
+    },
+    {
+      "id": "cell-2026-12-11-001",
+      "created_at": "2026-12-11",
+      "problem": "Harness chỉ đọc được workspace; người dùng muốn harness tự tìm thông tin/hướng dẫn bên ngoài và có công cụ tìm kiếm tích hợp.",
+      "hypothesis": "Thêm tool `search` gọi endpoint RSS cấu hình sẵn (Bing RSS, không cần API key) và `fetch` đọc URL có kiểm soát SSRF sẽ đủ năng lực tra cứu mà vẫn giữ triết lý không phụ thuộc crate/dịch vụ trả phí.",
+      "action": "Thêm `tool_search`/`tool_fetch` trong tools.rs, `[tools.search]`/`[tools.fetch]` trong config/harness.toml, timeout theo request và `read_all_capped` trong http.rs, lọc schema theo cấu hình, phân loại approval `network`, test unit + server nội bộ, cập nhật docs/schema/UI.",
+      "evidence": [
+        "Bing RSS `https://www.bing.com/search?format=rss&count=10&q=...` trả item có title/link/description; DuckDuckGo HTML/Lite và Mojeek bị captcha/rỗng.",
+        "Test mới: parse RSS + entity/CDATA, HTML → text, URL encode, SSRF (localhost/127.0.0.1/::1/169.254.169.254/userinfo), spec ẩn fetch khi tắt, search/fetch end-to-end với TcpTransport trên server nội bộ.",
+        "`config/harness.toml`: search enabled=true, fetch enabled=false, allow_private=false, timeout_ms=20000."
+      ],
+      "outcome": "`search` dùng được ngay; `fetch` phải bật trong config. Chưa chạy được `cargo test` trong phiên này vì môi trường không có cargo/rustc — cần kiểm chứng lại trên máy có toolchain."
     }
   ]
 }

@@ -72,3 +72,24 @@
   thể báo `expected absolute path`.
 - CLI optional value (`--prune [ngày]`) phải tự kiểm tra token kế tiếp có bắt đầu bằng
   `-` hay không, vì parser viết tay không có `nargs="?"`.
+
+## 2026-12-11 — Tool mạng `search`/`fetch`
+
+- Đã thử: Bing RSS (`format=rss`), DuckDuckGo HTML/Lite, Mojeek để tìm backend không
+  cần API key.
+- Kết quả: Bing RSS trả `<item>` ổn định; DuckDuckGo/Mojeek trả captcha hoặc rỗng khi
+  gọi bằng HTTP client tối giản. Chọn Bing RSS làm endpoint mặc định, cho phép đổi
+  endpoint qua `[tools.search]`.
+- Bài học:
+  - Parser RSS tự viết phải xử lý `<![CDATA[...]]>`, entity (`&amp;`, `&#...;`) và
+    HTML lẫn trong `<description>`; strip entity trước rồi strip tag (hoặc ngược lại
+    nhưng phải decode 2 lần) mới ra text sạch.
+  - Không nên trả cả trang cho model: đọc body có giới hạn byte (`read_all_capped`) và
+    cắt theo `MAX_OUTPUT_BYTES`; nếu không, một trang lớn làm tràn context.
+  - SSRF phải chặn theo địa chỉ đã resolve (loopback/private/link-local/metadata), không
+    chỉ so tên miền; vẫn còn cửa DNS rebinding nếu resolve-rồi-connect, nên tài liệu
+    phải khuyến nghị network sandbox.
+  - Trong `format!`, tránh `if ... { "literal" } else { &string }` vì hai nhánh khác
+    kiểu; dùng `string.as_str()` để chắc chắn compile.
+  - Môi trường phiên này không có `cargo`/`rustc`, nên thay đổi Rust chỉ được review
+    tay; cần chạy `cargo test --workspace` ở máy có toolchain trước khi phát hành.
