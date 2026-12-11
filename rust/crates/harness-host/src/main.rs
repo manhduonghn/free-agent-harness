@@ -940,7 +940,7 @@ fn cmd_update(args: &[String]) -> Result<u8, String> {
                     "harness update [--version vX.Y.Z] [--start|--no-start]\n\
                      \n\
                      Tải bản mới nhất (hoặc bản chỉ định) từ GitHub Releases và cài đè binary hiện tại.\n\
-                     Mặc định: --no-start."
+                     Mặc định: --no-start. Đặt HARNESS_INSTALL_DIR để đổi thư mục cài."
                 );
                 return Ok(0);
             }
@@ -950,9 +950,14 @@ fn cmd_update(args: &[String]) -> Result<u8, String> {
 
     let install_script = "https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh";
     let current = std::env::current_exe().map_err(|e| format!("không xác định được binary hiện tại: {e}"))?;
-    let install_dir = current
-        .parent()
-        .ok_or_else(|| "không xác định được thư mục cài đặt".to_string())?;
+    // Ưu tiên HARNESS_INSTALL_DIR (giống install.sh); nếu không có thì cài cạnh binary.
+    let install_dir = match std::env::var("HARNESS_INSTALL_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => current
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "không xác định được thư mục cài đặt".to_string())?,
+    };
 
     // Tải install.sh bằng transport của harness (curl → openssl → tcp) để update
     // vẫn chạy được khi `curl` của máy hỏng, ví dụ Termux lệch libcurl/libssl.
