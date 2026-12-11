@@ -3,6 +3,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 #
+# Nếu curl hỏng (Termux lệch libcurl/libssl), dùng wget:
+#   wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
+#
 # Mặc định script tải binary mới nhất từ GitHub Releases, kiểm tra SHA256, cài
 # vào $PREFIX/bin (Termux) hoặc ~/.local/bin, rồi mở server luôn tại thư mục
 # hiện tại để in ra link kèm mật khẩu.
@@ -70,6 +73,9 @@ Dùng:
 
 Ví dụ một lệnh trên Termux:
   curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
+
+Nếu curl hỏng, thay bằng wget:
+  wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 EOF
 }
 
@@ -136,16 +142,39 @@ esac
 
 # -- công cụ tải / giải nén --------------------------------------------
 
-if command -v curl >/dev/null 2>&1; then
+# curl/wget có thể tồn tại nhưng hỏng (Termux lệch libcurl/libssl), nên phải
+# thử một request HTTPS thật thay vì chỉ kiểm tra `command -v`.
+probe_curl() {
+    command -v curl >/dev/null 2>&1 || return 1
+    curl -fsS --connect-timeout 10 -o /dev/null \
+        "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
+}
+
+probe_wget() {
+    command -v wget >/dev/null 2>&1 || return 1
+    wget -q --timeout=10 -O /dev/null \
+        "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
+}
+
+if probe_curl; then
     DL=curl
-elif command -v wget >/dev/null 2>&1; then
+elif probe_wget; then
     DL=wget
 elif [ "$kernel" = "Android" ] && command -v pkg >/dev/null 2>&1; then
-    say "Chưa có curl/wget, đang cài curl bằng pkg..."
-    pkg install -y curl >/dev/null || die "không cài được curl; chạy: pkg install curl"
-    DL=curl
+    say "curl/wget chưa dùng được, đang sửa bằng pkg..."
+    # Lỗi hay gặp: libcurl mới hơn libssl sau khi nâng cấp nửa chừng.
+    pkg upgrade -y curl openssl >/dev/null 2>&1 \
+        || pkg install -y curl openssl >/dev/null 2>&1 \
+        || die "không cài được curl; chạy: pkg upgrade && pkg install curl openssl"
+    if probe_curl; then
+        DL=curl
+    elif probe_wget; then
+        DL=wget
+    else
+        die "curl vẫn hỏng sau khi cài. Chạy: pkg upgrade; pkg reinstall curl openssl"
+    fi
 else
-    die "cần curl hoặc wget. Termux: pkg install curl"
+    die "cần curl hoặc wget chạy được. Termux: pkg install curl openssl"
 fi
 
 command -v tar >/dev/null 2>&1 || die "cần tar để giải nén. Termux: pkg install tar"

@@ -116,3 +116,9 @@
 - Lỗi linker của curl xuất hiện sau khi spawn (exec vào dynamic linker), nên
   kiểm tra `curl --version` lúc khởi động không đủ; phải fallback ở thời điểm
   gọi request.
+- `command -v curl` không đủ để chọn công cụ tải: curl Termux có thể tồn tại nhưng
+  chết ở dynamic linker. `install.sh` phải probe bằng một request HTTPS thật rồi
+  mới chọn curl, nếu không fallback sang wget hoặc `pkg upgrade curl openssl`.
+- `harness update` không nên gọi curl/wget bên ngoài; dùng chính transport của
+  harness (`http::detect()`) để tải `install.sh`, nhờ đó update vẫn chạy khi curl
+  hỏng nhưng openssl còn tốt.

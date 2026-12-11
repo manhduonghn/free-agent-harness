@@ -270,6 +270,19 @@ Quy ước:
 - `ok=false` vẫn là một **tool result hợp lệ** để model đọc và sửa.
 - Không bao giờ ném exception xuyên qua loop.
 - `output` luôn là text; dữ liệu lớn để trong `data` và/hoặc file tạm trong workspace.
+- `bash` trả `exit_code`; mã khác `0` tự động đặt `ok=false` và output được bọc
+  `ERROR:` để model/verify biết bước vừa rồi thất bại.
+- Tool đọc/ghi/tìm kiếm trả `ok=false` khi path ngoài workspace, file không tồn tại,
+  `oldString` không khớp, HTTP lỗi… nên agent có thể chọn bước sửa thay vì lặp lại.
+
+### 2.1 Transport mạng
+
+`search`, `fetch` và provider HTTPS dùng chung một chuỗi transport:
+`curl → openssl s_client → TCP (chỉ http://)`. Nếu `curl` tồn tại nhưng hỏng
+(ví dụ Termux báo `CANNOT LINK EXECUTABLE "curl"`), harness chỉ chuyển sang
+transport kế tiếp khi lỗi thuộc về transport, không retry khi đã có HTTP response.
+Ép bằng `HARNESS_HTTP=tcp|curl|openssl`; đổi binary bằng `HARNESS_CURL` /
+`HARNESS_OPENSSL`, chỉ định CA bằng `HARNESS_CAFILE`.
 
 ---
 

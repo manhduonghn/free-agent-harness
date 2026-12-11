@@ -954,37 +954,53 @@ fn cmd_update(args: &[String]) -> Result<u8, String> {
         .parent()
         .ok_or_else(|| "không xác định được thư mục cài đặt".to_string())?;
 
-    let mut script = String::new();
-    script.push_str("set -euo pipefail; ");
-    script.push_str("if command -v curl >/dev/null 2>&1; then ");
-    script.push_str("curl -fsSL ");
-    script.push_str(&shell_quote(install_script));
-    script.push_str(" | bash -s -- --dir ");
-    script.push_str(&shell_quote(&install_dir.to_string_lossy()));
-    if no_start { script.push_str(" --no-start"); } else { script.push_str(" --start"); }
-    if let Some(v) = version.as_ref() {
-        script.push_str(" --version ");
-        script.push_str(&shell_quote(v));
-    }
-    script.push_str("; ");
-    script.push_str("elif command -v wget >/dev/null 2>&1; then ");
-    script.push_str("wget -qO- ");
-    script.push_str(&shell_quote(install_script));
-    script.push_str(" | bash -s -- --dir ");
-    script.push_str(&shell_quote(&install_dir.to_string_lossy()));
-    if no_start { script.push_str(" --no-start"); } else { script.push_str(" --start"); }
-    if let Some(v) = version.as_ref() {
-        script.push_str(" --version ");
-        script.push_str(&shell_quote(v));
-    }
-    script.push_str("; ");
-    script.push_str("else echo 'cần curl hoặc wget để update' >&2; exit 1; fi");
+    // Tải install.sh bằng transport của harness (curl → openssl → tcp) để update
+    // vẫn chạy được khi `curl` của máy hỏng, ví dụ Termux lệch libcurl/libssl.
+    let (transport, transport_name) = http::detect();
+    let request = http::Request::new("GET", install_script)
+        .header(
+            "User-Agent",
+            &format!("free-agent-harness/{}", env!("CARGO_PKG_VERSION")),
+        )
+        .timeout(std::time::Duration::from_secs(60));
+    let script_text = match transport.execute(&request) {
+        Ok(mut response) if (200..300).contains(&response.status) => {
+            let bytes = response.read_all_capped(1_000_000)?;
+            String::from_utf8(bytes).map_err(|_| "install.sh không phải UTF-8".to_string())?
+        }
+        Ok(response) => {
+            return Err(format!(
+                "tải install.sh thất bại: HTTP {} (transport {transport_name})",
+                response.status
+            ))
+        }
+        Err(message) => {
+            return Err(format!(
+                "tải install.sh thất bại qua {transport_name}: {message}\n\
+                 Gợi ý Termux: pkg upgrade; pkg install curl openssl"
+            ))
+        }
+    };
 
-    let status = std::process::Command::new("bash")
-        .arg("-lc")
-        .arg(script)
+    let tmp = std::env::temp_dir().join(format!("harness-install-{}.sh", std::process::id()));
+    std::fs::write(&tmp, script_text)
+        .map_err(|e| format!("không ghi được install.sh tạm: {e}"))?;
+
+    let mut command = std::process::Command::new("bash");
+    command.arg(&tmp).arg("--dir").arg(install_dir);
+    if no_start {
+        command.arg("--no-start");
+    } else {
+        command.arg("--start");
+    }
+    if let Some(v) = version.as_ref() {
+        command.arg("--version").arg(v);
+    }
+    let status = command
         .status()
-        .map_err(|e| format!("không chạy được bash để update: {e}"))?;
+        .map_err(|e| format!("không chạy được bash để update: {e}"));
+    let _ = std::fs::remove_file(&tmp);
+    let status = status?;
 
     if status.success() {
         Ok(0)
@@ -992,23 +1008,6 @@ fn cmd_update(args: &[String]) -> Result<u8, String> {
         Err(format!("update thất bại (exit code {:?})", status.code()))
     }
 }
-
-fn shell_quote(value: &str) -> String {
-    if value.is_empty() {
-        return "''".to_string();
-    }
-    let mut out = String::from("'");
-    for ch in value.chars() {
-        if ch == '\'' {
-            out.push_str("'\"'\"'");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
 
 fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
     if *index + 1 >= args.len() {

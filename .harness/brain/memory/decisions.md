@@ -147,3 +147,10 @@
   HTTP response.
 - Thêm `HARNESS_HTTP=openssl`, `HARNESS_OPENSSL`, `HARNESS_CAFILE`; giữ
   `HARNESS_HTTP=tcp|curl` cũ. Lỗi cuối có gợi ý `pkg upgrade curl openssl`.
+
+## 2026-12-11 — Update/install không phụ thuộc curl hỏng
+
+- `install.sh` probe HTTPS thật trước khi chọn `curl`/`wget`; trên Termux tự
+  `pkg upgrade curl openssl` rồi thử lại, cuối cùng mới báo lỗi kèm lệnh sửa.
+- `harness update` tải `install.sh` bằng `http::detect()` (curl → openssl → tcp)
+  thay vì tự dựng lệnh `curl | bash`, để đường update không chết chung với curl.

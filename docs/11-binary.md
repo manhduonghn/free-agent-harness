@@ -167,10 +167,20 @@ nâng cấp rồi thử lại:
 
 ```bash
 pkg upgrade
-pkg install openssl
+pkg reinstall curl openssl
 curl --version
 openssl version
 ```
+
+Nếu cần cài lại harness mà `curl` vẫn hỏng, dùng `wget` hoặc `harness update`:
+
+```bash
+wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
+harness update
+```
+
+`install.sh` và `harness update` tự kiểm tra HTTPS thật rồi mới dùng curl, nên
+không chết theo curl hỏng.
 
 Có thể ép transport để kiểm tra:
 
