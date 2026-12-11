@@ -152,7 +152,37 @@ cargo build --release -p harness-host --target aarch64-linux-android
 Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml). Job
 `linux` chạy test trước khi build; `android`/`windows` chỉ build release.
 
-## 6. Giới hạn
+## 6. Sự cố TLS trên Termux (curl hỏng)
+
+Nếu log có dạng:
+
+```text
+kết nối đóng trước khi có response: CANNOT LINK EXECUTABLE "curl":
+cannot locate symbol "SSL_set_quic_tls_early_data_enabled" referenced by ".../libcurl.so"
+```
+
+thì `curl` của Termux đang lệch phiên bản với `libssl`/`libcurl`. Harness tự
+chuyển sang `openssl s_client` khi curl không chạy được. Nếu vẫn lỗi, cài hoặc
+nâng cấp rồi thử lại:
+
+```bash
+pkg upgrade
+pkg install openssl
+curl --version
+openssl version
+```
+
+Có thể ép transport để kiểm tra:
+
+```bash
+HARNESS_HTTP=openssl harness run "xin chào"
+HARNESS_HTTP=curl harness run "xin chào"
+HARNESS_CAFILE="$PREFIX/etc/tls/cert.pem" harness run "xin chào"
+```
+
+`HARNESS_HTTP=tcp` chỉ dùng cho endpoint `http://` nội bộ (không có TLS).
+
+## 7. Giới hạn
 
 - Binary Linux/Android cần glibc/bionic tương ứng; bản phát hành dùng toolchain CI.
 - Windows chưa chạy `cargo test` trong CI (chỉ build); tool `bash` dùng `cmd /C`.

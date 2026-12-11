@@ -22,8 +22,9 @@ cargo build --release -p harness-host
 ./target/release/harness-host serve --port 8787 -C /duong/dan/repo
 ```
 
-Gọi provider HTTPS cần binary `curl` trong PATH. Muốn dùng model server nội bộ
-`http://`: `HARNESS_HTTP=tcp` và `HARNESS_BASE_URL=http://127.0.0.1:PORT/v1`.
+Provider HTTPS dùng `curl`, tự chuyển sang `openssl s_client` nếu curl hỏng,
+rồi TCP cho `http://` nội bộ. Ép transport bằng `HARNESS_HTTP=tcp|curl|openssl`;
+`HARNESS_CURL` / `HARNESS_OPENSSL` đổi binary, `HARNESS_CAFILE` chỉ file CA.
 
 ## Lệnh
 

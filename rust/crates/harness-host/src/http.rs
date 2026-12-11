@@ -1,20 +1,23 @@
 //! HTTP client tối giản, không phụ thuộc crate.
 //!
-//! Có hai transport cùng một trait:
+//! Có ba transport cùng một trait:
 //!
 //! - [`TcpTransport`] nói HTTP/1.1 trực tiếp qua `TcpStream` (chỉ `http://`).
 //!   Dùng cho test offline và endpoint nội bộ.
 //! - [`CurlTransport`] gọi binary `curl` (mặc định). Cần curl vì TLS không có
 //!   trong std; curl cũng lo HTTP/2, proxy và certificate của hệ điều hành.
+//! - [`OpenSslTransport`] gọi `openssl s_client` để làm TLS khi curl hỏng
+//!   (ví dụ Termux bị lệch phiên bản libcurl/libssl).
 //!
-//! Cả hai trả body dạng stream để parser SSE đọc từng dòng, không đệm cả
-//! response vào RAM.
+//! [`detect`] trả một [`FallbackTransport`] thử lần lượt curl → openssl → TCP,
+//! nên lỗi của một binary không làm chết cả harness. Mọi transport trả body
+//! dạng stream để parser SSE đọc từng dòng, không đệm cả response vào RAM.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone)]
@@ -129,6 +132,11 @@ impl std::fmt::Debug for Response {
 pub trait Transport: Send + Sync {
     fn execute(&self, request: &Request) -> Result<Response, String>;
     fn name(&self) -> &'static str;
+
+    /// Transport này có nói được scheme của `url` không (mặc định: có).
+    fn supports(&self, _url: &str) -> bool {
+        true
+    }
 }
 
 // -- parse URL ---------------------------------------------------------
@@ -174,6 +182,22 @@ fn parse_url(raw: &str) -> Result<Url, String> {
 }
 
 fn read_head(reader: &mut impl BufRead) -> Result<(u16, BTreeMap<String, String>), String> {
+    read_head_impl(reader, false)
+}
+
+/// Như [`read_head`] nhưng bỏ qua banner (`CONNECTED`, chứng chỉ...) mà
+/// `openssl s_client` in ra trước dữ liệu HTTP.
+fn read_head_skipping_banner(
+    reader: &mut impl BufRead,
+) -> Result<(u16, BTreeMap<String, String>), String> {
+    read_head_impl(reader, true)
+}
+
+fn read_head_impl(
+    reader: &mut impl BufRead,
+    mut skip_banner: bool,
+) -> Result<(u16, BTreeMap<String, String>), String> {
+    let mut skipped = 0usize;
     loop {
         let mut line = String::new();
         if reader
@@ -182,6 +206,16 @@ fn read_head(reader: &mut impl BufRead) -> Result<(u16, BTreeMap<String, String>
             == 0
         {
             return Err("kết nối đóng trước khi có response".to_string());
+        }
+        if skip_banner {
+            if !line.starts_with("HTTP/") {
+                skipped += line.len();
+                if skipped > 64 * 1024 {
+                    return Err("không thấy dòng HTTP/ trong luồng TLS".to_string());
+                }
+                continue;
+            }
+            skip_banner = false;
         }
         let status = line
             .split_whitespace()
@@ -214,6 +248,22 @@ fn read_head(reader: &mut impl BufRead) -> Result<(u16, BTreeMap<String, String>
     }
 }
 
+/// Dựng phần đầu HTTP/1.1 dùng chung cho TCP và openssl.
+fn request_head(request: &Request, url: &Url) -> String {
+    let mut head = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
+        request.method, url.path, url.authority
+    );
+    for (name, value) in &request.headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if let Some(body) = &request.body {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    head
+}
+
 // -- TCP transport -----------------------------------------------------
 
 pub struct TcpTransport {
@@ -231,6 +281,10 @@ impl Default for TcpTransport {
 impl Transport for TcpTransport {
     fn name(&self) -> &'static str {
         "tcp"
+    }
+
+    fn supports(&self, url: &str) -> bool {
+        url.starts_with("http://")
     }
 
     fn execute(&self, request: &Request) -> Result<Response, String> {
@@ -254,17 +308,7 @@ impl Transport for TcpTransport {
             .and_then(|_| stream.set_write_timeout(Some(timeout)))
             .map_err(|err| format!("set timeout lỗi: {err}"))?;
 
-        let mut head = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
-            request.method, url.path, url.authority
-        );
-        for (name, value) in &request.headers {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-        if let Some(body) = &request.body {
-            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
-        }
-        head.push_str("\r\n");
+        let head = request_head(request, &url);
 
         stream
             .write_all(head.as_bytes())
@@ -337,6 +381,10 @@ impl CurlTransport {
 impl Transport for CurlTransport {
     fn name(&self) -> &'static str {
         "curl"
+    }
+
+    fn supports(&self, url: &str) -> bool {
+        url.starts_with("http://") || url.starts_with("https://")
     }
 
     fn execute(&self, request: &Request) -> Result<Response, String> {
@@ -421,29 +469,339 @@ impl Drop for CurlBody {
     }
 }
 
-// -- chọn transport -----------------------------------------------------
+// -- openssl transport --------------------------------------------------
 
-/// Transport mặc định: curl nếu có, ngược lại TCP (chỉ chạy được http://).
-pub fn detect() -> (Arc<dyn Transport>, &'static str) {
-    if let Ok(value) = std::env::var("HARNESS_HTTP") {
-        if value == "tcp" {
-            return (Arc::new(TcpTransport::default()), "tcp (HARNESS_HTTP=tcp)");
+/// TLS bằng binary `openssl s_client`, dùng khi `curl` không chạy được
+/// (ví dụ Termux bị lệch phiên bản `libcurl`/`libssl`). Chỉ nói được `https://`.
+pub struct OpenSslTransport {
+    pub program: String,
+    pub timeout: Duration,
+}
+
+impl Default for OpenSslTransport {
+    fn default() -> Self {
+        Self {
+            program: std::env::var("HARNESS_OPENSSL").unwrap_or_else(|_| "openssl".to_string()),
+            timeout: Duration::from_secs(180),
         }
     }
-    let curl = CurlTransport::default();
-    if curl.available() {
-        return (Arc::new(curl), "curl");
+}
+
+impl OpenSslTransport {
+    pub fn available(&self) -> bool {
+        Command::new(&self.program)
+            .arg("version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     }
-    (
-        Arc::new(TcpTransport::default()),
-        "tcp (không thấy curl, chỉ gọi được http://)",
-    )
+
+    fn build(&self, url: &Url) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .arg("s_client")
+            .arg("-quiet")
+            .arg("-verify_return_error")
+            .arg("-verify_hostname")
+            .arg(&url.host)
+            .arg("-servername")
+            .arg(&url.host)
+            .arg("-connect")
+            .arg(format!("{}:{}", url.host, url.port))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cafile) = ca_file() {
+            command.arg("-CAfile").arg(cafile);
+        }
+        command
+    }
+}
+
+impl Transport for OpenSslTransport {
+    fn name(&self) -> &'static str {
+        "openssl"
+    }
+
+    fn supports(&self, url: &str) -> bool {
+        url.starts_with("https://")
+    }
+
+    fn execute(&self, request: &Request) -> Result<Response, String> {
+        let url = parse_url(&request.url)?;
+        if url.scheme != "https" {
+            return Err(format!(
+                "OpenSslTransport chỉ nói được https://, gặp {}",
+                request.url
+            ));
+        }
+        let timeout = request.timeout.unwrap_or(self.timeout);
+        let mut child = self.build(&url).spawn().map_err(|err| {
+            format!(
+                "không chạy được `{} s_client`: {err}. Cài openssl hoặc đặt HARNESS_OPENSSL",
+                self.program
+            )
+        })?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "openssl không có stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "openssl không có stdout".to_string())?;
+        let child = Arc::new(Mutex::new(child));
+        // `s_client` không có --max-time; thread này kill tiến trình khi quá hạn.
+        let cancel = spawn_timeout_guard(&child, timeout);
+
+        let head = request_head(request, &url);
+        let written = stdin
+            .write_all(head.as_bytes())
+            .and_then(|_| match &request.body {
+                Some(body) => stdin.write_all(body),
+                None => Ok(()),
+            })
+            .and_then(|_| stdin.flush());
+        if let Err(err) = written {
+            return Err(child_error(
+                &child,
+                cancel,
+                &format!("ghi request cho openssl lỗi: {err}"),
+            ));
+        }
+
+        let mut reader = BufReader::new(stdout);
+        match read_head_skipping_banner(&mut reader) {
+            Ok((status, headers)) => Ok(Response::new(
+                status,
+                headers,
+                Box::new(GuardedBody {
+                    reader,
+                    child,
+                    cancel: Some(cancel),
+                    stdin: Some(stdin),
+                }),
+            )),
+            Err(err) => Err(child_error(&child, cancel, &err)),
+        }
+    }
+}
+
+/// File CA để `openssl` xác thực chứng chỉ; ưu tiên biến môi trường.
+fn ca_file() -> Option<String> {
+    if let Ok(path) = std::env::var("HARNESS_CAFILE") {
+        if !path.is_empty() {
+            return Some(path);
+        }
+    }
+    const CANDIDATES: &[&str] = &[
+        "/data/data/com.termux/files/usr/etc/tls/cert.pem",
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/cert.pem",
+    ];
+    CANDIDATES
+        .iter()
+        .find(|path| std::path::Path::new(path).is_file())
+        .map(|path| (*path).to_string())
+}
+
+fn spawn_timeout_guard(child: &Arc<Mutex<Child>>, timeout: Duration) -> mpsc::Sender<()> {
+    let child = Arc::clone(child);
+    let (cancel, wait) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(timeout).is_err() {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+            }
+        }
+    });
+    cancel
+}
+
+fn child_error(child: &Arc<Mutex<Child>>, cancel: mpsc::Sender<()>, context: &str) -> String {
+    let _ = cancel.send(());
+    let mut detail = String::new();
+    if let Ok(mut child) = child.lock() {
+        let _ = child.kill();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut detail);
+        }
+        let _ = child.wait();
+    }
+    let detail = detail.trim();
+    if detail.is_empty() {
+        context.to_string()
+    } else {
+        format!("{context}: {detail}")
+    }
+}
+
+/// Giữ `openssl s_client` sống trong lúc body còn được đọc; kill khi bỏ response.
+struct GuardedBody {
+    reader: BufReader<ChildStdout>,
+    child: Arc<Mutex<Child>>,
+    cancel: Option<mpsc::Sender<()>>,
+    stdin: Option<ChildStdin>,
+}
+
+impl Read for GuardedBody {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buffer)
+    }
+}
+
+impl BufRead for GuardedBody {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.reader.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.reader.consume(amount);
+    }
+}
+
+impl Drop for GuardedBody {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+        drop(self.stdin.take());
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+// -- fallback transport -------------------------------------------------
+
+/// Thử lần lượt các transport; chỉ chuyển tiếp khi lỗi thuộc về transport
+/// (binary hỏng/không chạy được/kết nối đóng trước response), không retry khi
+/// đã nhận HTTP response.
+pub struct FallbackTransport {
+    transports: Vec<Arc<dyn Transport>>,
+}
+
+impl FallbackTransport {
+    pub fn new(transports: Vec<Arc<dyn Transport>>) -> Self {
+        Self { transports }
+    }
+}
+
+impl Transport for FallbackTransport {
+    fn name(&self) -> &'static str {
+        "auto"
+    }
+
+    fn supports(&self, url: &str) -> bool {
+        self.transports.iter().any(|transport| transport.supports(url))
+    }
+
+    fn execute(&self, request: &Request) -> Result<Response, String> {
+        let mut errors: Vec<String> = Vec::new();
+        let mut tried = 0usize;
+        for transport in self
+            .transports
+            .iter()
+            .filter(|transport| transport.supports(&request.url))
+        {
+            tried += 1;
+            match transport.execute(request) {
+                Ok(response) => return Ok(response),
+                Err(err) => {
+                    errors.push(format!("{}: {err}", transport.name()));
+                    if !should_fallback(&err) {
+                        break;
+                    }
+                }
+            }
+        }
+        if tried == 0 {
+            return Err(format!(
+                "không có transport nào hỗ trợ {}; cài curl/openssl hoặc đặt HARNESS_CURL/HARNESS_OPENSSL",
+                request.url
+            ));
+        }
+        let mut message = format!("tất cả transport thất bại: {}", errors.join(" | "));
+        if errors.iter().any(|error| {
+            error.contains("CANNOT LINK EXECUTABLE") || error.contains("cannot locate symbol")
+        }) {
+            message.push_str(
+                "\nGợi ý Termux: chạy `pkg upgrade curl openssl` hoặc `pkg install openssl` để dùng TLS fallback.",
+            );
+        }
+        Err(message)
+    }
+}
+
+fn should_fallback(error: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "CANNOT LINK EXECUTABLE",
+        "cannot locate symbol",
+        "error while loading shared libraries",
+        "không chạy được",
+        "ghi body cho curl lỗi",
+        "kết nối đóng trước khi có response",
+    ];
+    MARKERS.iter().any(|marker| error.contains(marker))
+}
+
+// -- chọn transport -----------------------------------------------------
+
+/// Transport mặc định: thử curl, rồi openssl, rồi TCP (chỉ `http://`).
+/// `HARNESS_HTTP=tcp|curl|openssl` ép dùng đúng một transport.
+pub fn detect() -> (Arc<dyn Transport>, &'static str) {
+    if let Ok(value) = std::env::var("HARNESS_HTTP") {
+        match value.as_str() {
+            "tcp" => return (Arc::new(TcpTransport::default()), "tcp (HARNESS_HTTP=tcp)"),
+            "curl" => {
+                return (
+                    Arc::new(CurlTransport::default()),
+                    "curl (HARNESS_HTTP=curl)",
+                )
+            }
+            "openssl" => {
+                return (
+                    Arc::new(OpenSslTransport::default()),
+                    "openssl (HARNESS_HTTP=openssl)",
+                )
+            }
+            _ => {}
+        }
+    }
+
+    let curl = CurlTransport::default();
+    let openssl = OpenSslTransport::default();
+    let has_curl = curl.available();
+    let has_openssl = openssl.available();
+
+    let mut transports: Vec<Arc<dyn Transport>> = Vec::new();
+    if has_curl {
+        transports.push(Arc::new(curl));
+    }
+    if has_openssl {
+        transports.push(Arc::new(openssl));
+    }
+    transports.push(Arc::new(TcpTransport::default()));
+
+    let name = match (has_curl, has_openssl) {
+        (true, true) => "auto (curl → openssl → tcp)",
+        (true, false) => "auto (curl → tcp)",
+        (false, true) => "auto (openssl → tcp)",
+        (false, false) => "tcp (không thấy curl/openssl, chỉ gọi được http://)",
+    };
+    (Arc::new(FallbackTransport::new(transports)), name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::net::TcpListener;
+    use std::sync::Arc;
     use std::thread;
 
     /// Server một lần: ghi response cố định rồi đóng.
@@ -500,5 +858,95 @@ mod tests {
             .execute(&Request::new("GET", "https://example.invalid/"))
             .unwrap_err();
         assert!(error.contains("CurlTransport"), "{error}");
+    }
+
+    #[test]
+    fn skips_openssl_banner_before_http() {
+        let raw = b"CONNECTED(00000003)\nverify error:num=0\n---\nHTTP/1.1 200 OK\r\nX-Test: yes\r\n\r\nhello";
+        let mut reader = BufReader::new(&raw[..]);
+        let (status, headers) = read_head_skipping_banner(&mut reader).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(headers.get("x-test").map(String::as_str), Some("yes"));
+        let mut body = String::new();
+        reader.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "hello");
+    }
+
+    struct FailingTransport {
+        name: &'static str,
+        error: &'static str,
+        https_only: bool,
+    }
+
+    impl Transport for FailingTransport {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn supports(&self, url: &str) -> bool {
+            !self.https_only || url.starts_with("https://")
+        }
+
+        fn execute(&self, _request: &Request) -> Result<Response, String> {
+            Err(self.error.to_string())
+        }
+    }
+
+    struct FixedTransport;
+
+    impl Transport for FixedTransport {
+        fn name(&self) -> &'static str {
+            "fixed"
+        }
+
+        fn execute(&self, _request: &Request) -> Result<Response, String> {
+            Ok(Response::new(
+                200,
+                BTreeMap::new(),
+                Box::new(std::io::Cursor::new(b"ok".to_vec())),
+            ))
+        }
+    }
+
+    #[test]
+    fn fallback_retries_broken_transport() {
+        let fallback = FallbackTransport::new(vec![
+            Arc::new(FailingTransport {
+                name: "curl",
+                error: "CANNOT LINK EXECUTABLE \"curl\": cannot locate symbol",
+                https_only: true,
+            }),
+            Arc::new(FixedTransport),
+        ]);
+        let mut response = fallback
+            .execute(&Request::new("GET", "https://example.invalid/"))
+            .unwrap();
+        assert_eq!(response.read_text().unwrap(), "ok");
+    }
+
+    #[test]
+    fn fallback_does_not_retry_real_error() {
+        let fallback = FallbackTransport::new(vec![
+            Arc::new(FailingTransport {
+                name: "curl",
+                error: "provider từ chối request",
+                https_only: true,
+            }),
+            Arc::new(FixedTransport),
+        ]);
+        let error = fallback
+            .execute(&Request::new("GET", "https://example.invalid/"))
+            .unwrap_err();
+        assert!(error.contains("provider từ chối request"), "{error}");
+        assert!(!error.contains("fixed"), "{error}");
+    }
+
+    #[test]
+    fn fallback_skips_transport_for_other_scheme() {
+        let fallback = FallbackTransport::new(vec![Arc::new(TcpTransport::default())]);
+        let error = fallback
+            .execute(&Request::new("GET", "https://example.invalid/"))
+            .unwrap_err();
+        assert!(error.contains("không có transport nào hỗ trợ"), "{error}");
     }
 }

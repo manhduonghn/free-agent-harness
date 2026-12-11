@@ -108,3 +108,11 @@
   nhưng asset bị thay mỗi commit.
 - Dead code trên binary crate: item chỉ dùng trong test nên gate `#[cfg(test)]` thay vì
   `#[allow(dead_code)]` để build release sạch warning.
+- `openssl s_client -quiet` in ra banner/chứng chỉ trước dữ liệu HTTP; parser
+  cần bỏ qua dòng đến khi gặp `HTTP/`. `-quiet` ngầm bật `-ign_eof`, nên gửi
+  `Connection: close` và giữ stdin mở để server đóng kết nối sau response.
+- `s_client` không có `--max-time`; dùng thread `recv_timeout` để kill tiến trình
+  khi quá hạn, tránh treo vô hạn khi DNS/TLS không phản hồi.
+- Lỗi linker của curl xuất hiện sau khi spawn (exec vào dynamic linker), nên
+  kiểm tra `curl --version` lúc khởi động không đủ; phải fallback ở thời điểm
+  gọi request.

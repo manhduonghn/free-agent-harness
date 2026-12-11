@@ -134,3 +134,16 @@
 - Dọn warning: bỏ import thừa trong `main.rs`, bỏ `estimate_tokens` chết trong `agent.rs`,
   bỏ `Settings::route`/`model_spec`, bỏ trait `ComputeCore`/`NoopCore`, và gate
   `ToolRuntime::set_transport` bằng `#[cfg(test)]`.
+
+## 2026-12-11 — Fallback TLS khi curl Termux hỏng
+
+- Lỗi `CANNOT LINK EXECUTABLE "curl": cannot locate symbol
+  "SSL_set_quic_tls_early_data_enabled"` là lỗi liên kết động của curl Termux
+  (libcurl mới hơn libssl), không phải lỗi provider.
+- Không thể sửa bằng code gọi curl; quyết định thêm `OpenSslTransport` dùng
+  `openssl s_client` (TLS, verify hostname/CA, timeout bằng watchdog) và
+  `FallbackTransport` thử curl → openssl → TCP. Chỉ fallback khi lỗi thuộc
+  transport (binary hỏng, đóng kết nối trước response), không retry khi đã có
+  HTTP response.
+- Thêm `HARNESS_HTTP=openssl`, `HARNESS_OPENSSL`, `HARNESS_CAFILE`; giữ
+  `HARNESS_HTTP=tcp|curl` cũ. Lỗi cuối có gợi ý `pkg upgrade curl openssl`.
