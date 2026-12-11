@@ -97,3 +97,7 @@
   gọi `cap_bytes(out, ...)` trong khi hàm nhận `&str`; sửa thành `cap_bytes(&out, ...)`.
   Bài học: sau khi thêm helper nhận `&str`, rà mọi call site truyền `String` trước khi push;
   môi trường phiên không có cargo nên lỗi kiểu chỉ lộ ở CI.
+- Release `v0.1.0` không có asset nên job Installer luôn 404 dù code đúng. Cách sửa đúng:
+  phát hành tag mới (v0.1.1) để workflow Release build/upload asset; sau đó rerun job
+  Installer (lần chạy đầu trên tag có thể race với release đang build).
+- `gh run rerun <id> --failed` đủ để xanh lại job installer sau khi asset đã có.

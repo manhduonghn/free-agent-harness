@@ -113,3 +113,12 @@
 - Sửa tối thiểu: truyền `&out`. Không đổi hành vi/logic tool.
 - Hệ quả: cần push lại và xác nhận job Rust/Android xanh; installer 404 là vấn đề release
   asset `v0.1.0` riêng, không do thay đổi này.
+
+## 2026-12-11 — Phát hành v0.1.1 để sửa CI installer
+
+- CI xanh sau commit 164911b (Rust test/build + Android + Web), riêng job Installer 404 vì
+  release v0.1.0 thiếu asset.
+- Quyết định (người dùng chọn): tạo tag `v0.1.1` tại HEAD, để workflow `Release binaries`
+  build và upload Linux/Android/Windows + SHA256, biến v0.1.1 thành latest.
+- Hệ quả: `install.sh` tải được asset, job Installer xanh; binary v0.1.1 có `search`/`fetch`.
+  Lần sau khi đổi code cần bump tag mới hoặc upload asset tương ứng trước khi CI installer chạy.
