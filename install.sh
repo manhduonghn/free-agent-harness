@@ -185,10 +185,28 @@ probe_curl() {
         "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
 }
 
+# Giống transport `curl sạch` của harness: bỏ LD_LIBRARY_PATH/LD_PRELOAD.
+# Trên Android, curl có thể chết linker chỉ vì biến này trỏ vào lib của môi
+# trường khác; thử cách này trước khi đụng tới package manager.
+probe_curl_clean() {
+    command -v curl >/dev/null 2>&1 || return 1
+    env -u LD_LIBRARY_PATH -u LD_PRELOAD curl -fsS --connect-timeout 10 \
+        -o /dev/null "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
+}
+
 probe_wget() {
     command -v wget >/dev/null 2>&1 || return 1
     wget -q --timeout=10 -O /dev/null \
         "https://github.com/$REPO/releases/latest" >/dev/null 2>&1
+}
+
+# Gọi curl theo chế độ đã chọn (`curl` hoặc `curl-clean`).
+curl_cmd() {
+    if [ "$DL" = "curl-clean" ]; then
+        env -u LD_LIBRARY_PATH -u LD_PRELOAD curl "$@"
+    else
+        curl "$@"
+    fi
 }
 
 # Package manager nào có mặt thì dùng, không giả định Termux.
@@ -244,6 +262,9 @@ repair_downloader() {
 
 if probe_curl; then
     DL=curl
+elif probe_curl_clean; then
+    DL=curl-clean
+    say "curl cần bỏ LD_LIBRARY_PATH/LD_PRELOAD mới chạy; dùng chế độ curl sạch."
 elif probe_wget; then
     DL=wget
 elif [ -n "$pm" ]; then
@@ -251,6 +272,8 @@ elif [ -n "$pm" ]; then
     repair_downloader >/dev/null 2>&1 || true
     if probe_curl; then
         DL=curl
+    elif probe_curl_clean; then
+        DL=curl-clean
     elif probe_wget; then
         DL=wget
     else
@@ -263,18 +286,18 @@ fi
 command -v tar >/dev/null 2>&1 || die "cần tar để giải nén. Chạy: $(tool_hint tar)"
 
 fetch_file() { # url dest
-    if [ "$DL" = curl ]; then
-        curl -fsSL --retry 3 --retry-delay 1 --connect-timeout 20 -o "$2" "$1"
-    else
+    if [ "$DL" = wget ]; then
         wget -q --tries=3 --timeout=20 -O "$2" "$1"
+    else
+        curl_cmd -fsSL --retry 3 --retry-delay 1 --connect-timeout 20 -o "$2" "$1"
     fi
 }
 
 fetch_stdout() { # url
-    if [ "$DL" = curl ]; then
-        curl -fsSL --retry 2 --connect-timeout 20 "$1"
-    else
+    if [ "$DL" = wget ]; then
         wget -qO- --tries=2 --timeout=20 "$1"
+    else
+        curl_cmd -fsSL --retry 2 --connect-timeout 20 "$1"
     fi
 }
 
@@ -288,9 +311,9 @@ resolve_version() {
         return 0
     fi
     local tag=""
-    if [ "$DL" = curl ]; then
+    if [ "$DL" != wget ]; then
         local redirect=""
-        redirect="$(curl -fsS -o /dev/null -w '%{redirect_url}' \
+        redirect="$(curl_cmd -fsS -o /dev/null -w '%{redirect_url}' \
             "https://github.com/$REPO/releases/latest" 2>/dev/null || true)"
         case "$redirect" in
             */tag/*) tag="${redirect##*/}" ;;

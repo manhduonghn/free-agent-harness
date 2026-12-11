@@ -198,8 +198,9 @@ wget -qO- https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/
 harness update
 ```
 
-`install.sh` và `harness update` tự kiểm tra HTTPS thật rồi mới chọn curl/wget,
-nên không chết theo curl hỏng.
+`install.sh` và `harness update` tự kiểm tra HTTPS thật rồi mới chọn curl/wget;
+install.sh cũng thử `curl` với `LD_LIBRARY_PATH`/`LD_PRELOAD` đã bỏ trước khi
+đụng tới package manager, nên không chết theo curl hỏng.
 
 Có thể ép transport để kiểm tra:
 
