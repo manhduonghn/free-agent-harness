@@ -188,6 +188,27 @@
 - `args` truyền trực tiếp vào process (không nối chuỗi shell), nên dấu cách,
   `;`, `$(...)` là dữ liệu; timeout/process-group/output cap dùng chung `bash`.
 
+## 2026-12-12 — Hết treo tool và mở mạng theo cấu hình (v0.1.7)
+
+- `bash` treo khi lệnh để lại tiến trình nền giữ pipe stdout/stderr (`cmd &`).
+  Sau khi tiến trình chính thoát, chỉ drain thêm tối đa 5s (im lặng 500ms thì
+  dừng) rồi kill process group; không chờ EOF vô hạn.
+- Lệnh con không có TTY được đặt `PAGER`/`GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`,
+  `GIT_EDITOR=true`, `DEBIAN_FRONTEND=noninteractive`, `PIP_NO_INPUT=1` để không
+  treo pager/credential/prompt.
+- `read`/`edit` chỉ nhận file thường; FIFO/thiết bị/thư mục bị từ chối trước khi
+  `read_to_string` để tránh block vô hạn.
+- Lệnh chỉ đọc/kiểm tra (`python3 --version`, `pkg list-installed`,
+  `command -v ...`, `uname -a`...) được bỏ qua approval ở mọi mode, kể cả `plan`.
+  Chỉ khớp đúng chương trình + tham số; có ký tự shell (`; & | $ > <` quote...)
+  thì quay lại luồng approval.
+- `[tools.bash].network` mặc định `true` (vẫn qua approval); đặt `false` để
+  chặn cứng. Lỗi khi bị chặn ghi rõ cách bật lại.
+- Web UI trả lời `approval.requested`/`form.requested` cho đúng `sessionID`
+  trong event, kể cả khi người dùng đã chuyển session; trước đây event bị bỏ qua
+  làm agent chờ tới hết `approval_timeout_s` (mặc định 300s).
+- Đã release v0.1.7 (tag `v0.1.7`, commit `701d136`); CI + Release xanh.
+
 ## 2026-12-11 — `harness repair` tự sửa gói khi không transport nào chạy
 
 - Lỗi `SSL_set_quic_tls_early_data_enabled` là libcurl cần libssl mới hơn
