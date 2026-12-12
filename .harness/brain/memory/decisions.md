@@ -209,6 +209,29 @@
   làm agent chờ tới hết `approval_timeout_s` (mặc định 300s).
 - Đã release v0.1.7 (tag `v0.1.7`, commit `701d136`); CI + Release xanh.
 
+## 2026-12-12 — Hộp thoại approval/form trong web UI (v0.1.8)
+
+- Bối cảnh: agent chờ approval/form nhưng WebView không hiện `confirm`/`prompt`
+  native; SSE `/api/event` không gửi `sessionID` nên không replay request đang
+  chờ sau khi mở lại trang. UI đứng ở trạng thái “đang chạy…” tới hết timeout
+  300s rồi bị từ chối.
+- Lựa chọn:
+  - Thay `confirm`/`prompt` bằng `<dialog>` nội bộ: hiện action/detail, nút
+    Cho phép/Từ chối, option form bấm được và ô nhập câu trả lời khác.
+  - Hàng đợi request theo `id`; trả lời đúng `sessionID` của event, kể cả khi
+    người dùng đang mở session khác; chống mở trùng và chống hiện lại sau khi
+    đã trả lời.
+  - SSE phát lại `approval.requested`/`form.requested` đang chờ ngay sau
+    `server.connected`; UI cũng poll `/api/chat/approvals` + `/api/chat/forms`
+    mỗi 2 giây và khi boot/reconnect/visibilitychange.
+  - Lỗi client ngắt SSE (`Broken pipe`, `Connection reset`) không log như lỗi
+    server nữa.
+- Kiểm chứng: `cargo test --workspace` **123 pass, 0 fail, 1 ignored**; smoke
+  `harness-host serve` trả `/api/chat/health` version `0.1.8`, pending rỗng và
+  SSE `server.connected`.
+- Đã release v0.1.8 (tag `v0.1.8`, commit `c3aea20`); CI + Release xanh; asset
+  Android tải về qua `sha256sum -c` và báo `harness 0.1.8`.
+
 ## 2026-12-11 — `harness repair` tự sửa gói khi không transport nào chạy
 
 - Lỗi `SSL_set_quic_tls_early_data_enabled` là libcurl cần libssl mới hơn
