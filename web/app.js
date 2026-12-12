@@ -662,7 +662,8 @@ function modeLabel(mode) {
     plan: "plan \xB7 ch\u1EC9 \u0111\u1ECDc",
     suggest: "suggest \xB7 h\u1ECFi khi ghi/ch\u1EA1y/m\u1EA1ng",
     "auto-edit": "auto-edit \xB7 t\u1EF1 ghi file, h\u1ECFi shell/m\u1EA1ng",
-    "full-auto": "full-auto \xB7 t\u1EF1 ghi/ch\u1EA1y, h\u1ECFi m\u1EA1ng"
+    "full-auto": "full-auto \xB7 t\u1EF1 ghi/ch\u1EA1y, h\u1ECFi m\u1EA1ng",
+    yolo: "yolo \xB7 kh\xF4ng h\u1ECFi, t\u1EF1 l\xE0m m\u1ECDi th\u1EE9"
   };
   return map[mode] || "";
 }
@@ -672,7 +673,7 @@ function updateModeBadge(mode) {
   const label = modeLabel(current);
   els.modeBadge.textContent = label;
   els.modeBadge.hidden = !label;
-  els.modeBadge.title = label ? "Ch\u1EBF \u0111\u1ED9 duy\u1EC7t hi\u1EC7n t\u1EA1i: " + label + ". \u0110\u1ECDc file v\xE0 t\xECm file lu\xF4n mi\u1EC5n duy\u1EC7t; search/fetch lu\xF4n h\u1ECFi." : "";
+  els.modeBadge.title = label ? "Ch\u1EBF \u0111\u1ED9 duy\u1EC7t hi\u1EC7n t\u1EA1i: " + label + ". \u0110\u1ECDc file v\xE0 t\xECm file lu\xF4n mi\u1EC5n duy\u1EC7t; yolo kh\xF4ng h\u1ECFi g\xEC, c\xE1c mode kh\xE1c v\u1EABn h\u1ECFi search/fetch." : "";
 }
 
 // src/sessions.ts

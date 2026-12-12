@@ -67,7 +67,7 @@ Agent không được bỏ cuộc ngay khi lệnh lỗi, nhưng cũng không đ�
 
 | Chế độ | Quyền | Kết quả |
 | --- | --- | --- |
-| `build` | Theo `approval` của phiên (suggest / auto-edit / full-auto) | Thay đổi workspace và kiểm chứng |
+| `build` | Theo `approval` của phiên (suggest / auto-edit / full-auto / yolo) | Thay đổi workspace và kiểm chứng |
 | `plan` | Chỉ đọc | Kế hoạch: mục tiêu, bước, file dự kiến, cách kiểm chứng, rủi ro |
 
 `plan` **ép** approval gate sang `plan`, bất kể cấu hình `HARNESS_APPROVAL` hay

@@ -91,8 +91,9 @@ qua lại mà không mất phiên.
   `trực tuyến`/`đang polling` thay vì luôn hiện `đang chạy…`. Khi lượt xong, server
   phát `session.updated {running:false}` và UI bỏ trạng thái bận ngay.
 - **Huy hiệu chế độ duyệt**: cạnh dòng trạng thái luôn hiển thị
-  `plan/suggest/auto-edit/full-auto`. Tooltip ghi rõ: `read/glob/ls/grep` miễn duyệt;
-  `search/fetch` và `bash` có ra mạng luôn hỏi, kể cả `full-auto`.
+  `plan/suggest/auto-edit/full-auto/yolo`. Tooltip ghi rõ: `read/glob/ls/grep` miễn duyệt;
+  `search/fetch` và `bash` có ra mạng luôn hỏi ở các mode thường, riêng `yolo`
+  (cá nhân) không hỏi gì.
 - **Suy luận** (nếu provider trả) nằm trong khối `<details>` gọn; khi đang chạy,
   phần suy luận được stream trực tiếp và mở sẵn để theo dõi.
 - **Cài đặt harness** (nút ⚙ → tab `AI & Token` / `Mặc định`): chọn gateway và model

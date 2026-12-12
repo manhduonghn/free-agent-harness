@@ -102,7 +102,7 @@ pub struct ToolRuntime {
     pub root: PathBuf,
     pub allow_shell: bool,
     pub timeout: Duration,
-    /// Chế độ phê duyệt: plan | suggest | auto-edit | full-auto.
+    /// Chế độ phê duyệt: plan | suggest | auto-edit | full-auto | yolo.
     pub approval_mode: String,
     /// `search` (RSS) — bật/tắt và endpoint cấu hình trong `[tools.search]`.
     pub search_enabled: bool,
@@ -615,6 +615,9 @@ impl ToolRuntime {
             "plan" => {
                 return Some(format!("mode=plan: không cho phép {name}"));
             }
+            // Chế độ cá nhân: không hỏi bất cứ quyền nào, kể cả mạng. Denylist
+            // nguy hiểm (`rm -rf /`, `sudo`...) vẫn chặn cứng ở tầng tool.
+            "yolo" => true,
             "full-auto" => action != "network",
             "auto-edit" if action == "write" => true,
             _ => false,
@@ -632,7 +635,7 @@ impl ToolRuntime {
             }
             None => Some(format!(
                 "mode={} cần phê duyệt cho {action} ({detail}) nhưng không có kênh hỏi; \
-                 chạy lại với --full-auto/--yes hoặc dùng `harness serve` để duyệt",
+                 chạy lại với --yolo (không hỏi gì) hoặc dùng `harness serve` để duyệt",
                 self.approval_mode
             )),
         }
@@ -3806,6 +3809,27 @@ mod tests {
         assert!(tools.check_approval("search", &search).is_some());
         assert!(tools.check_approval("fetch", &fetch).is_some());
         assert_eq!(asked.load(Ordering::Relaxed), 3);
+
+        // yolo (cá nhân): không hỏi gì, kể cả mạng; handler không được gọi.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tools.set_approval(
+            "yolo",
+            Some(Box::new(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                false
+            })),
+        );
+        for (name, payload) in [
+            ("write", &write),
+            ("bash", &bash),
+            ("bash", &net_bash),
+            ("search", &search),
+            ("fetch", &fetch),
+        ] {
+            assert!(tools.check_approval(name, payload).is_none(), "{name}");
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
 
         // plan: chặn mọi thay đổi, không cần gọi handler.
         let asked = Arc::new(AtomicUsize::new(0));

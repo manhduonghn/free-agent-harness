@@ -85,8 +85,9 @@ const SELF_HEAL: &str = "\
   (1) package manager của máy, (2) tải bản portable/static vào
   `<workspace>/.harness/bin` rồi `chmod +x` — thư mục này tự có trong PATH của
   `bash`/`exec` (không cần sửa PATH), (3) dùng binary sẵn có trong `$PREFIX/bin`. Nêu rõ cài gì, vì sao.
-- Mọi bước cài/tải/chạy mạng vẫn phải qua approval. Nếu người dùng từ chối, dừng
-  và báo thiếu gì kèm lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
+- Mọi bước cài/tải/chạy mạng vẫn phải qua approval (trừ khi người dùng đã chọn
+  chế độ không hỏi như `yolo`). Nếu người dùng từ chối, dừng và báo thiếu gì kèm
+  lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
 - Cài xong phải kiểm chứng lại bằng lệnh thật (`curl --version`,
   `openssl version`, chạy lại lệnh ban đầu) rồi mới báo thành công.";
 

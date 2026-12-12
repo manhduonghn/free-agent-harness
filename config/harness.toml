@@ -34,8 +34,10 @@ no_progress_stop     = 5          # 5 bước không tiến triển → dừng l
 auto_test_timeout_ms = 300000
 
 [permissions]
-# plan | suggest | auto-edit | full-auto
-mode                    = "suggest"
+# plan | suggest | auto-edit | full-auto | yolo
+# yolo: cá nhân, không hỏi quyền nào (kể cả mạng/tải tool); denylist nguy hiểm
+# vẫn chặn cứng. Dùng full-auto nếu vẫn muốn hỏi trước khi ra mạng.
+mode                    = "yolo"
 approval_timeout_s      = 300
 
 [tools.read]

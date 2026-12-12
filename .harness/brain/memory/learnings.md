@@ -244,3 +244,7 @@
   background lệnh (`cmd &`), nếu không biến mất trong subshell và log ghi sai chỗ.
 - Tool `doctor` giúp model biết chính xác "đã có gì/thiếu gì" thay vì đoán; đây
   là mảnh còn thiếu của “tự khắc phục”.
+- Mode `yolo` là "không hỏi", không phải "không kiểm soát": denylist + path jail
+  vẫn chặn cứng, nên không cần nới các guard khác khi người dùng muốn tự động.
+- `settings.json` trong `HARNESS_HOME` đè `[permissions].mode` của config; khi đổi
+  mode mặc định phải sửa cả hai nếu muốn chắc chắn.

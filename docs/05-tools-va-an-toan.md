@@ -209,7 +209,8 @@ exec_paths = ["/storage/emulated/0/Download"]
 ```
 
 > `exec` là quyền chạy code. Mặc định `suggest` sẽ hỏi; chỉ dùng `full-auto`
-> khi tin workspace và thư mục được thêm vào `exec_paths`.
+> (hoặc `yolo` nếu chấp nhận không hỏi gì) khi tin workspace và thư mục được
+> thêm vào `exec_paths`.
 
 ### 1.6 `glob` / `grep`
 
@@ -402,10 +403,17 @@ tải được dù libcurl hỏng), rồi thử lại và tự update harness n�
 | `suggest` | ✅ | ask | ask | ask |
 | `auto-edit` | ✅ | ✅* | ask | ask |
 | `full-auto` | ✅ | ✅ | ✅* | ask |
+| `yolo` | ✅ | ✅* | ✅* | ✅* |
 
 `*` vẫn bị chặn bởi denylist và path jail. Riêng `search`/`fetch` còn bị chặn bởi
 `[tools.search]`/`[tools.fetch] enabled`. CLI `run` không có kênh hỏi nên coi như
 cho phép; muốn tắt hẳn thì đặt `enabled = false`.
+
+`yolo` là chế độ **cá nhân, không hỏi bất cứ quyền nào** — kể cả `search`/`fetch`
+và `bash` ra mạng/tải tool. Các lớp an toàn cứng vẫn giữ nguyên: path jail,
+denylist lệnh nguy hiểm (`rm -rf /`, `mkfs`, `sudo`...), lọc secret trong env,
+và model không được tự đổi chính sách này. Chỉ bật khi bạn hiểu rõ rủi ro (agent
+có thể gửi dữ liệu workspace ra ngoài mà không hỏi).
 
 ### 3.3 Quy tắc
 
@@ -421,7 +429,8 @@ cho phép; muốn tắt hẳn thì đặt `enabled = false`.
   mạng đã biết (`curl`, `wget`, `git clone`, `pkg install/update`...).
 - Lệnh `bash` có ra mạng được phân loại là quyền `network`, không phải `exec`:
   `full-auto` vẫn **hỏi** trước khi chạy `curl`/`wget`/`git clone`... Giới hạn
-  này để "tự làm mọi thứ" không biến thành tự động gửi dữ liệu ra ngoài.
+  này để "tự làm mọi thứ" không biến thành tự động gửi dữ liệu ra ngoài. Riêng
+  `yolo` bỏ qua bước hỏi này; chỉ dùng cho máy cá nhân đã tin tưởng.
 
 ---
 

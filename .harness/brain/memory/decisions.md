@@ -295,3 +295,18 @@
   tải portable và hỏi trước khi cài.
 - Đã phát hành: tag `v0.1.10` trên `223b55b`; CI + Release success; asset Android
   tải qua proxy, `sha256sum -c` OK, binary in `harness 0.1.10`.
+
+## 2026-12-12 — Chế độ `yolo` cho máy cá nhân (v0.1.11)
+
+- Yêu cầu: cá nhân dùng, không muốn bị hỏi duyệt liên tục khi agent tự sửa/cài.
+- Lựa chọn: thêm mode `yolo` vào `APPROVAL_MODES` thay vì bỏ approval toàn cục:
+  - `check_approval` trả `None` (cho phép) cho mọi action, kể cả `network`.
+  - Path jail, denylist lệnh nguy hiểm, redaction env và path/secret guard vẫn giữ.
+  - `maybe_auto_verify` coi `yolo` như `full-auto` (tự chạy test sau khi sửa).
+  - CLI `run` có `--yolo`; `serve` có `--approval yolo`; web UI có option
+    `yolo — không hỏi gì (dùng cá nhân)`.
+- Mặc định repo: `config/harness.toml` đặt `[permissions].mode = "yolo"`; đồng thời
+  ghi `~/.local/share/free-harness/settings.json` `{"version":1,"approval":"yolo"}`
+  để chạy từ thư mục khác vẫn không hỏi.
+- Đánh đổi: agent có thể gửi dữ liệu workspace ra mạng mà không hỏi; chỉ dùng cho
+  máy cá nhân đã tin tưởng. Muốn quay lại hỏi: đổi mode `full-auto`/`suggest`.

@@ -120,7 +120,7 @@ impl AgentConfig {
         // config ghi `suggest`. Chỉ nhận giá trị hợp lệ.
         let mode = crate::toml_lite::get_str(&table, "permissions.mode", "suggest");
         config.approval = match mode.as_str() {
-            "plan" | "suggest" | "auto-edit" | "full-auto" => mode,
+            "plan" | "suggest" | "auto-edit" | "full-auto" | "yolo" => mode,
             _ => "suggest".to_string(),
         };
         let secrets_mode = crate::toml_lite::get_str(&table, "secrets.mode", "redact");
@@ -822,16 +822,19 @@ fn take_workspace_changes(name: &str, tools: &mut ToolRuntime) -> Vec<String> {
     }
 }
 
-/// Tự chạy lệnh kiểm chứng khi có thay đổi mới và đang ở chế độ full-auto.
+/// Tự chạy lệnh kiểm chứng khi có thay đổi mới và đang ở chế độ full-auto/yolo.
 fn maybe_auto_verify(
     verifier: &mut ExecutionVerifier,
     tools: &mut ToolRuntime,
     config: &AgentConfig,
 ) -> Option<AutoTest> {
-    // Chỉ full-auto mới tự chạy shell: auto-edit/suggest có thể phải hỏi phê
+    // Chỉ full-auto/yolo mới tự chạy shell: auto-edit/suggest có thể phải hỏi phê
     // duyệt giữa lượt, tự chạy sẽ vượt quyền người dùng. Giữ đồng bộ
     // (`harness/agent.py::_auto_verify`).
-    if !verifier.should_auto_verify() || config.approval != "full-auto" || !tools.allow_shell {
+    if !verifier.should_auto_verify()
+        || !matches!(config.approval.as_str(), "full-auto" | "yolo")
+        || !tools.allow_shell
+    {
         return None;
     }
     let command = verifier.verify_command()?.to_string();

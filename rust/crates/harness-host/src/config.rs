@@ -195,7 +195,7 @@ pub struct Settings {
     pub base_url: Option<String>,
     pub pinned: bool,
     pub allow_paid: bool,
-    /// Chế độ phê duyệt: plan | suggest | auto-edit | full-auto.
+    /// Chế độ phê duyệt: plan | suggest | auto-edit | full-auto | yolo.
     pub approval: String,
 }
 
@@ -274,7 +274,7 @@ impl Settings {
     }
 }
 
-pub const APPROVAL_MODES: &[&str] = &["plan", "suggest", "auto-edit", "full-auto"];
+pub const APPROVAL_MODES: &[&str] = &["plan", "suggest", "auto-edit", "full-auto", "yolo"];
 
 /// Đường dẫn `config/harness.toml`: `HARNESS_CONFIG` hoặc tìm ngược từ cwd.
 pub fn harness_config_path() -> Option<PathBuf> {

@@ -574,6 +574,7 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
     let mut no_auth = false;
     let mut root: Option<PathBuf> = None;
     let mut workdir: Option<PathBuf> = None;
+    let mut approval: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -602,6 +603,15 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
             "--root" => {
                 root = Some(PathBuf::from(take_value(args, &mut index, "--root")?));
             }
+            "--approval" => {
+                let value = take_value(args, &mut index, "--approval")?;
+                if !crate::config::APPROVAL_MODES.contains(&value.as_str()) {
+                    return Err(format!(
+                        "--approval không hợp lệ: {value} (plan, suggest, auto-edit, full-auto, yolo)"
+                    ));
+                }
+                approval = Some(value);
+            }
             "-h" | "--help" => {
                 println!(
                     "harness serve|web [--web] [-C DIR] [--host 127.0.0.1] [--port 8787] [--secret PASS] [--no-auth] [--root DIR]\n\
@@ -617,7 +627,8 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
                        --port P           cổng (mặc định 8787)\n\
                        --secret S         mật khẩu cố định (alias: --pass/--password/--token)\n\
                        --no-auth          tắt xác thực (chỉ local)\n\
-                       --root DIR         chỉ cho tạo phiên trong DIR"
+                       --root DIR         chỉ cho tạo phiên trong DIR\n\
+                       --approval MODE    plan|suggest|auto-edit|full-auto|yolo (đè config)"
                 );
                 return Ok(0);
             }
@@ -633,9 +644,12 @@ fn cmd_serve(args: &[String]) -> Result<u8, String> {
     // Tôn trọng `[permissions].mode` (mặc định suggest). Trước đây serve ép
     // full-auto khi thiếu HARNESS_APPROVAL, trái với config và tài liệu.
     if let Ok(value) = std::env::var("HARNESS_APPROVAL") {
-        if matches!(value.as_str(), "plan" | "suggest" | "auto-edit" | "full-auto") {
+        if crate::config::APPROVAL_MODES.contains(&value.as_str()) {
             settings.approval = value;
         }
+    }
+    if let Some(mode) = approval {
+        settings.approval = mode;
     }
     // -C thắng --root; nếu chỉ có --root thì dùng root làm workspace mặc định để
     // `serve --root DIR` chạy từ thư mục khác vẫn tạo được phiên.
@@ -1311,15 +1325,19 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
                 config.approval = "full-auto".to_string();
                 index += 1;
             }
+            "--yolo" => {
+                config.approval = "yolo".to_string();
+                index += 1;
+            }
             "--approval" => {
                 let value = take_value(args, &mut index, "--approval")?;
                 match value.as_str() {
-                    "plan" | "suggest" | "auto-edit" | "full-auto" => {
+                    "plan" | "suggest" | "auto-edit" | "full-auto" | "yolo" => {
                         config.approval = value
                     }
                     other => {
                         return Err(format!(
-                            "--approval không hợp lệ: {other} (plan, suggest, auto-edit, full-auto)"
+                            "--approval không hợp lệ: {other} (plan, suggest, auto-edit, full-auto, yolo)"
                         ));
                     }
                 }
@@ -1363,8 +1381,9 @@ fn cmd_run(args: &[String]) -> Result<u8, String> {
                        --max-steps N          giới hạn vòng lặp (mặc định 24)\n\
                        --agent build|plan     build (sửa file) hoặc plan (chỉ đọc, lập kế hoạch)\n\
                        --workdir DIR          workspace cho tool\n\
-                       --approval MODE        plan|suggest|auto-edit|full-auto (mặc định theo config)\n\
+                       --approval MODE        plan|suggest|auto-edit|full-auto|yolo (mặc định theo config)\n\
                        --yes, --full-auto     cho phép ghi file và chạy shell không hỏi\n\
+                       --yolo                 không hỏi bất cứ quyền nào, kể cả mạng (cá nhân)\n\
                        --allow-paid           cho phép model không có nhãn free\n\
                        --show-reasoning       in reasoning của model\n\
                        --verbose              in đầy đủ output tool\n\
