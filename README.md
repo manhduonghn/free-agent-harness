@@ -10,8 +10,8 @@ cấp API ổn định để viết chat app native trong môi trường Android
 > **Execution Verification Engine** (chặn kết luận khi chưa test/đọc diff, phát hiện
 > lặp tool, không tiến triển, regression),
 > và **`harness serve` với API native cho chat app**. Có `run`/`serve`/`models`/`health`/`memory`/`doctor`,
-> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/exec/glob/ls/grep/todo,
-> search/fetch có kiểm soát mạng),
+> provider OpenAI-compatible (JSON/SSE), tool runtime (read/write/edit/bash/exec/glob/ls/grep/todo/doctor,
+> search/fetch có kiểm soát mạng, tự chẩn đoán và gợi ý khắc phục khi lệnh lỗi),
 > router + health dùng chung file, session JSONL dùng chung, và
 > **UI web JS thuần** (`web/index.html` + `web/app.js`, không cần Node/build) nhúng trong binary.
 > Mục tiêu tiếp theo, xem [`docs/10-web-ui.md`](docs/10-web-ui.md).
@@ -128,7 +128,7 @@ curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main
   | bash -s -- --version pre-release
 ```
 
-Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.9`).
+Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.10`).
 
 CLI:
 

@@ -26,6 +26,7 @@ Bộ não nằm ở `harness/brain.py` () và
 BASE_PROMPT        vai trò, nguyên tắc an toàn
 WORKING_LOOP       quy trình 6 bước bắt buộc
 PLAN_MODE/BUILD_MODE  chế độ hiện tại
+SELF_HEAL          chính sách tự chẩn đoán/khắc phục khi tool lỗi
 workspace rules    AGENTS.md, CLAUDE.md, .harness/instructions.md,
                    .harness/rules/*.md (ưu tiên cao, có giới hạn dung lượng)
 project hints      lệnh kiểm chứng theo dấu hiệu dự án
@@ -47,6 +48,20 @@ Thứ tự này đặt luật của người dùng lên trên gợi ý chung c�
 5. **Kiểm chứng** — chạy test/lint/build, đọc lại diff; nếu thiếu toolchain thì
    nói rõ phần nào chưa xác nhận.
 6. **Báo cáo** — việc đã làm, file đã đổi, lệnh đã chạy, rủi ro còn lại.
+
+## 3.1 Tự khắc phục khi tool lỗi
+
+Agent không được bỏ cuộc ngay khi lệnh lỗi, nhưng cũng không được cài bừa:
+
+1. Đọc exit code + stderr, phân loại: thiếu binary/thư viện, sai quyền/đường dẫn,
+   thiếu mạng/TLS, lệnh không hỗ trợ trên nền tảng, hay lỗi tham số.
+2. Thử phương án không cần cài trước: `fetch` thay `curl`/`wget`,
+   `read`/`grep`/`glob` thay shell, binary khác đã có, cờ khác.
+3. Thiếu thật thì gọi `doctor`, rồi cài theo package manager hoặc tải bản
+   portable vào `<workspace>/.harness/bin` (thư mục này tự nằm trong PATH).
+4. Cài/tải/chạy mạng vẫn qua approval; bị từ chối thì báo lệnh chính xác.
+5. Cài xong phải chạy lại lệnh kiểm tra và lệnh ban đầu; tối đa 2 vòng sửa mỗi
+   lỗi rồi báo cáo nguyên nhân gốc.
 
 ## 4. Chế độ `plan` và `build`
 

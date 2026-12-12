@@ -21,6 +21,7 @@ const MAX_PROMPT_CHARS: usize = 24_000;
 const TOOLS: &[(&str, &[&str])] = &[
     ("git", &["git"]),
     ("curl", &["curl"]),
+    ("openssl", &["openssl"]),
     ("tar", &["tar"]),
     ("unzip", &["unzip"]),
     ("cargo", &["cargo"]),
@@ -71,6 +72,23 @@ const BUILD_MODE: &str = "\
 Bạn đang ở chế độ BUILD.
 - Được phép thay đổi workspace sau khi đã hiểu và lập kế hoạch.
 - Chỉ kết thúc khi đã kiểm chứng thay đổi, hoặc giải thích rõ vì sao chưa thể.";
+
+const SELF_HEAL: &str = "\
+## Khi lệnh/tool lỗi: tự chẩn đoán và khắc phục
+- Đọc exit code + stderr trước khi làm gì tiếp. Không lặp lại y nguyên lệnh vừa
+  lỗi; mỗi lỗi tối đa 2 vòng sửa, sau đó báo rõ nguyên nhân gốc và phương án.
+- Phân loại lỗi: thiếu binary/thư viện → sai đường dẫn/quyền → thiếu mạng/TLS →
+  lệnh không hỗ trợ trên nền tảng này → lỗi tham số.
+- Ưu tiên phương án không cần cài: tool nội bộ (`fetch` thay `curl`/`wget`,
+  `read`/`grep`/`glob` thay shell), binary khác đã có, cờ/tham số khác.
+- Nếu thật sự thiếu tool: gọi tool `doctor` để xem đã có gì, rồi cài theo thứ tự
+  (1) package manager của máy, (2) tải bản portable/static vào
+  `<workspace>/.harness/bin` rồi `chmod +x` — thư mục này tự có trong PATH của
+  `bash`/`exec` (không cần sửa PATH), (3) dùng binary sẵn có trong `$PREFIX/bin`. Nêu rõ cài gì, vì sao.
+- Mọi bước cài/tải/chạy mạng vẫn phải qua approval. Nếu người dùng từ chối, dừng
+  và báo thiếu gì kèm lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
+- Cài xong phải kiểm chứng lại bằng lệnh thật (`curl --version`,
+  `openssl version`, chạy lại lệnh ban đầu) rồi mới báo thành công.";
 
 fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
@@ -407,6 +425,35 @@ fn install_hints(pm: &str, missing: &[String]) -> Vec<String> {
     hints
 }
 
+/// Lệnh cài gói cho các tool còn thiếu, theo package manager hiện có.
+/// Trả `None` khi không nhận diện được package manager hoặc danh sách rỗng.
+pub fn install_command(pm: &str, tools: &[&str]) -> Option<String> {
+    if pm.is_empty() || tools.is_empty() {
+        return None;
+    }
+    let mut packages: Vec<&str> = Vec::new();
+    for tool in tools {
+        // Nhiều tool trùng tên gói (openssl, jq, ssh...); nếu bảng chưa có thì
+        // dùng chính tên lệnh làm tên gói, đó là trường hợp phổ biến.
+        let package = package_name(pm, tool).unwrap_or(tool);
+        if !packages.contains(&package) {
+            packages.push(package);
+        }
+    }
+    let joined = packages.join(" ");
+    Some(match pm {
+        "pkg" => format!("pkg install {joined}"),
+        "apt-get" => format!("apt-get update && apt-get install -y {joined}"),
+        "dnf" => format!("dnf install -y {joined}"),
+        "pacman" => format!("pacman -S --needed {joined}"),
+        "apk" => format!("apk add {joined}"),
+        "brew" => format!("brew install {joined}"),
+        "winget" => format!("winget install {joined}"),
+        "choco" => format!("choco install -y {joined}"),
+        _ => format!("cài {joined} bằng package manager"),
+    })
+}
+
 pub fn environment_report(workdir: &Path) -> String {
     let report = detect_tools();
     let pm = detect_package_manager();
@@ -467,8 +514,9 @@ pub fn environment_report(workdir: &Path) -> String {
         }
     }
     lines.push(
-        "- Không tự cài tool hoặc đổi môi trường khi chưa được người dùng cho phép; \
-         hãy nêu lệnh cài và hỏi trước."
+        "- Cài/tải tool phải qua approval (`network`/`exec`). Được duyệt thì tự cài \
+         rồi kiểm chứng lại; bị từ chối thì báo thiếu gì kèm lệnh chính xác. \
+         Ưu tiên phương án không cần cài trước (tool nội bộ, binary đã có)."
             .to_string(),
     );
     lines.join("\n")
@@ -623,6 +671,7 @@ pub fn build_system_prompt(
         } else {
             BUILD_MODE.to_string()
         },
+        SELF_HEAL.to_string(),
     ];
 
     let instructions = load_instructions(workdir);
@@ -695,6 +744,29 @@ mod tests {
         assert!(prompt.contains("Quy trình làm việc"));
         assert!(prompt.contains("chế độ PLAN"));
         assert!(prompt.contains("OS: test"));
+    }
+
+    #[test]
+    fn prompt_includes_self_heal_policy() {
+        let root = tempdir("self-heal");
+        let prompt = build_system_prompt(&root, "build", "", None);
+        assert!(prompt.contains("tự chẩn đoán và khắc phục"), "prompt thiếu chính sách tự sửa");
+        assert!(prompt.contains(".harness/bin"), "prompt thiếu chỗ đặt binary portable");
+        assert!(prompt.contains("doctor"), "prompt phải nhắc tool doctor");
+    }
+
+    #[test]
+    fn install_command_uses_package_manager() {
+        assert_eq!(
+            install_command("pkg", &["openssl"]),
+            Some("pkg install openssl".to_string())
+        );
+        assert_eq!(
+            install_command("apt-get", &["curl", "openssl"]),
+            Some("apt-get update && apt-get install -y curl openssl".to_string())
+        );
+        assert_eq!(install_command("", &["curl"]), None);
+        assert_eq!(install_command("pkg", &[]), None);
     }
 
     #[test]

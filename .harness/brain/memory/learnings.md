@@ -238,3 +238,9 @@
   vì ghi ra `/tmp` có thể lỗi "client returned ERROR on write".
 - Binary harness trên Android từ chối đường dẫn tương đối kiểu
   `./harness-host`; luôn chạy bằng `"$PWD/harness-host"`.
+- Test mới khóa: `install_command` theo package manager; repair hints cho TLS và
+  fallback `doctor`; `.harness/bin` được prepend PATH; tool `doctor` miễn approval.
+- Khi test end-to-end bằng `serve`, nhớ `D=...` phải gán ở shell cha trước khi
+  background lệnh (`cmd &`), nếu không biến mất trong subshell và log ghi sai chỗ.
+- Tool `doctor` giúp model biết chính xác "đã có gì/thiếu gì" thay vì đoán; đây
+  là mảnh còn thiếu của “tự khắc phục”.

@@ -18,6 +18,7 @@
 | `exec` | exec | Chạy file trong workspace hoặc `[sandbox].exec_paths`; tự xử lý ổ noexec |
 | `ls` | read | Liệt kê thư mục (có thể gộp vào `glob`) |
 | `todo` | none | Quản lý kế hoạch (state trong session) |
+| `doctor` | read | Chẩn đoán môi trường: tool đã có/thiếu, package manager, PATH, bin portable, noexec |
 | `task` | exec | Subagent (tuỳ chọn, tốn request) |
 | `search` | network | Tìm web qua endpoint RSS (bật mặc định, không cần API key) |
 | `fetch` | network | Tải URL, chuyển HTML → text (mặc định tắt, chặn SSRF) |
@@ -122,6 +123,43 @@ Hành vi:
 - Output cắt còn `max_output_bytes` (mặc định 32 KB) với thông báo truncation.
 - Env được lọc: bỏ `*_KEY`, `*_TOKEN`, `*_SECRET`, `AWS_*`, `GITHUB_TOKEN`…
 - Không có TTY; nếu cần interactive → từ chối.
+
+#### 1.4.1 Tự khắc phục khi lệnh lỗi
+
+Khi `bash`/`exec` trả exit code khác 0, output có thêm khối `[gợi ý khắc phục]`
+để model không phải đoán:
+
+- Thiếu lệnh đã biết (`curl`, `openssl`, `git`, `jq`…): nêu tên tool thiếu và
+  lệnh cài theo package manager của máy (`pkg install openssl`,
+  `apt-get install -y curl`…), kèm phương án tải bản portable.
+- Lỗi `SSL`/`TLS`/certificate: gợi ý cài `openssl` + `ca-certificates`, hoặc
+  dùng tool `fetch` (không phụ thuộc curl/openssl của máy).
+- Lỗi DNS/mạng/timeout: gợi ý kiểm tra kết nối, đổi endpoint, dùng `fetch`/`search`.
+- `Permission denied`: nhắc quyền file, `chmod +x`, `[sandbox].exec_paths`.
+- Trường hợp khác: nhắc gọi `doctor` và thử phương án thay thế trước khi lặp lại.
+
+Binary portable: `<workspace>/.harness/bin` luôn được đặt **đầu PATH** của
+`bash`/`exec`. Model có thể `mkdir -p .harness/bin`, tải bản static vào đó,
+`chmod +x`, rồi gọi bằng tên lệnh ngay — không cần sửa PATH thủ công.
+
+Prompt hệ thống có khối “Khi lệnh/tool lỗi: tự chẩn đoán và khắc phục”: tối đa
+2 vòng sửa cho mỗi lỗi, ưu tiên phương án không cần cài, và **mọi bước cài/tải
+vẫn phải qua approval**. Nếu người dùng từ chối, agent dừng và báo lệnh cần chạy.
+
+#### 1.4.2 `doctor`
+
+```jsonc
+{
+  "name": "doctor",
+  "description": "Chẩn đoán môi trường và gợi ý khắc phục.",
+  "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+}
+```
+
+- Quyền `read`, miễn approval, dùng được cả trong `plan`.
+- Trả: OS/arch, tool đã có/thiếu, package manager, PATH, `exec_paths`, cảnh báo
+  mount `noexec`, trạng thái `.harness/bin`.
+- Gọi trước khi cài để biết đã có gì, và sau khi cài để xác nhận.
 
 ### 1.5 `exec`
 

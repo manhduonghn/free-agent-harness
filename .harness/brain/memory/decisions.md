@@ -274,3 +274,22 @@
   tag) success; stable `Free Agent Harness v0.1.9` và rolling pre-release
   `7c492cb` đã publish. Asset Android tải lại, `sha256sum -c` OK
   (`bc60d4fb...`), binary in `harness 0.1.9`, `doctor` mặc định `suggest`.
+
+## 2026-12-12 — Tự chẩn đoán và khắc phục khi tool lỗi (v0.1.10)
+
+- Bối cảnh: agent gặp lỗi `curl`/`openssl`/thiếu tool thì dừng hoặc lặp lệnh,
+  không biết đã có gì, không biết cách cài/tải bản portable.
+- Lựa chọn:
+  - Prompt có khối `SELF_HEAL`: phân loại lỗi, ưu tiên phương án không cần cài
+    (`fetch` thay curl, `read`/`grep`/`glob` thay shell), tối đa 2 vòng sửa,
+    mọi bước cài/tải vẫn qua approval, cài xong phải kiểm chứng lại.
+  - Output `bash`/`exec` lỗi có thêm `[gợi ý khắc phục]`: thiếu lệnh + lệnh cài
+    theo package manager, lỗi TLS/cert → openssl/ca-certificates hoặc `fetch`,
+    lỗi DNS/mạng, `Permission denied`, fallback gọi `doctor`.
+  - `<workspace>/.harness/bin` tự nằm đầu PATH của `bash`/`exec`, nên tải binary
+    portable vào đó là dùng được ngay, không cần sửa PATH.
+  - Thêm tool read-only `doctor` (miễn approval, dùng được ở `plan`) trả
+    toolchain đã có/thiếu, PATH, `exec_paths`, cảnh báo noexec, trạng thái bin portable.
+- Kiểm chứng: 132 test pass (+7); chạy thật với Kilo gateway, `openssl version`
+  lỗi 127 → output có gợi ý, model gọi `doctor`, báo `pkg install openssl` hoặc
+  tải portable và hỏi trước khi cài.
