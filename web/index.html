@@ -347,6 +347,23 @@
   }
   html[data-theme="light"] .live-reasoning .body { border-left-color:#d5d9df; color:#5b636e; }
 
+  /* hộp hỏi approval/form trong trang (không dùng confirm/prompt của browser) */
+  dialog.ask-dialog { width: min(520px, calc(100vw - 24px)); }
+  .ask-session { color: var(--muted); font-size: 11.5px; margin: -6px 0 10px; }
+  .ask-detail {
+    white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+    max-height: min(34vh, 260px); overflow: auto;
+    font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .ask-options { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+  .ask-option {
+    text-align: left; border-color: var(--accent); color: var(--accent);
+    background: var(--accent-soft); font-weight: 600;
+  }
+  .ask-option:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .ask-pending { color: var(--muted); font-size: 11.5px; margin-top: 10px; }
+
   .overlay { display: none; }
   @media (max-width: 760px) {
     .sidebar {
@@ -505,6 +522,23 @@
     <div class="dialog-actions">
       <button class="btn" id="settingsCancel">Huỷ</button>
       <button class="btn primary" id="saveSettings">Lưu</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="askDialog" class="ask-dialog">
+  <div class="dialog-body">
+    <h3 id="askTitle">Cần phê duyệt</h3>
+    <div class="ask-session" id="askSession"></div>
+    <div class="ask-detail" id="askDetail"></div>
+    <div class="ask-options" id="askOptions"></div>
+    <div class="field" id="askInputWrap" style="display:none">
+      <label for="askInput">Câu trả lời khác</label>
+      <input id="askInput" autocomplete="off" placeholder="Nhập câu trả lời…">
+    </div>
+    <div class="dialog-actions">
+      <button class="btn" id="askDeny">Từ chối</button>
+      <button class="btn primary" id="askSend">Cho phép</button>
     </div>
   </div>
 </dialog>

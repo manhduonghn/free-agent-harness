@@ -832,6 +832,18 @@ fn derive_title(session: &Session) -> String {
     "Phiên mới".to_string()
 }
 
+/// Client đóng kết nối (đổi trang, EventSource reconnect, tab bị kill) là
+/// chuyện bình thường, không phải lỗi server; đừng làm rác log.
+fn client_disconnected(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("connection aborted")
+        || lower.contains("os error 32")
+        || lower.contains("os error 54")
+        || lower.contains("os error 104")
+}
+
 pub fn run(settings: Settings, catalog: Catalog, config: ServeConfig) -> Result<(), String> {
     settings.ensure_workdir()?;
     let home = settings.session_home.clone();
@@ -879,7 +891,9 @@ pub fn run(settings: Settings, catalog: Catalog, config: ServeConfig) -> Result<
                 let state = Arc::clone(&state);
                 std::thread::spawn(move || {
                     if let Err(err) = handle(stream, state) {
-                        eprintln!("[serve] lỗi kết nối: {err}");
+                        if !client_disconnected(&err) {
+                            eprintln!("[serve] lỗi kết nối: {err}");
+                        }
                     }
                 });
             }
@@ -2587,6 +2601,21 @@ fn write_sse_event(stream: &mut TcpStream, payload: &Json, id: Option<u64>) -> R
         .map_err(|err| err.to_string())
 }
 
+/// Các sự kiện approval/form đang chờ, phát lại khi SSE mở hoặc reconnect.
+fn pending_sse_events(state: &State, session_id: Option<&str>) -> Vec<Json> {
+    let pending_session = session_id.unwrap_or("");
+    let mut out = Vec::new();
+    for (kind, approval) in [("approval.requested", true), ("form.requested", false)] {
+        for pending in state.pending_requests(approval, pending_session) {
+            out.push(session::object(vec![
+                ("type", Json::Str(kind.to_string())),
+                ("data", pending),
+            ]));
+        }
+    }
+    out
+}
+
 fn stream_sse(
     stream: &mut TcpStream,
     state: &Arc<State>,
@@ -2596,6 +2625,7 @@ fn stream_sse(
     let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: close\r\nX-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Authorization, Content-Type, X-Harness-Token, Last-Event-ID\r\n\r\n";
     stream
         .write_all(headers.as_bytes())
+        .and_then(|_| stream.write_all(b"retry: 2000\n\n"))
         .and_then(|_| stream.flush())
         .map_err(|err| err.to_string())?;
 
@@ -2635,6 +2665,10 @@ fn stream_sse(
     };
     connected.push(("data", connected_data));
     write_sse_event(stream, &session::object(connected), None)?;
+    // Gửi lại các yêu cầu đang chờ để client mở/reconnect muộn vẫn thấy hộp hỏi.
+    for pending in pending_sse_events(state, session_id) {
+        write_sse_event(stream, &pending, None)?;
+    }
     stream.flush().map_err(|err| err.to_string())?;
 
     loop {
@@ -2955,7 +2989,72 @@ mod tests {
     fn embedded_ui_is_bundled() {
         assert!(EMBEDDED_INDEX.contains("Harness Chat"));
         assert!(EMBEDDED_INDEX.contains("/web/app.js"));
+        assert!(EMBEDDED_INDEX.contains("askDialog"));
         assert!(EMBEDDED_APP.contains("/api/session"));
+        assert!(EMBEDDED_APP.contains("syncAsks"));
+    }
+
+    #[test]
+    fn client_disconnect_errors_are_not_logged_as_failures() {
+        assert!(client_disconnected("Broken pipe (os error 32)"));
+        assert!(client_disconnected("Connection reset by peer (os error 104)"));
+        assert!(!client_disconnected("không bind được 127.0.0.1:8787"));
+    }
+
+    #[test]
+    fn pending_requests_are_filtered_by_session() {
+        let home = std::env::temp_dir().join(format!(
+            "harness-serve-pending-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let workdir = home.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        let settings = Settings {
+            workdir: workdir.clone(),
+            session_home: home.clone(),
+            health_path: home.join("health.json"),
+            provider: "kilo".to_string(),
+            model: crate::config::DEFAULT_MODEL.to_string(),
+            base_url: None,
+            pinned: false,
+            allow_paid: false,
+            approval: "full-auto".to_string(),
+        };
+        let state = load_state(settings, Catalog::builtin(), None, None, home.clone()).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        state.requests.lock().unwrap().insert(
+            "apr-test".to_string(),
+            PendingRequest {
+                kind: "approval".to_string(),
+                payload: session::object(vec![
+                    ("id", Json::Str("apr-test".to_string())),
+                    ("sessionID", Json::Str("s-a".to_string())),
+                    ("action", Json::Str("exec".to_string())),
+                ]),
+                created_ms: 1,
+                tx,
+            },
+        );
+        assert_eq!(state.pending_requests(true, "s-a").len(), 1);
+        assert_eq!(state.pending_requests(true, "s-b").len(), 0);
+        assert_eq!(state.pending_requests(false, "").len(), 0);
+        let events = pending_sse_events(&state, None);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].get("type").and_then(Json::as_str),
+            Some("approval.requested")
+        );
+        assert_eq!(
+            events[0]
+                .get("data")
+                .and_then(|data| data.get("id"))
+                .and_then(Json::as_str),
+            Some("apr-test")
+        );
+        assert!(pending_sse_events(&state, Some("s-b")).is_empty());
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

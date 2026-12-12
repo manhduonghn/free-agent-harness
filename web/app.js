@@ -39,7 +39,16 @@ var els = {
   settingsApproval: byId("settingsApproval"),
   settingsReasoning: byId("settingsReasoning"),
   settingsStream: byId("settingsStream"),
-  settingsPath: byId("settingsPath")
+  settingsPath: byId("settingsPath"),
+  askDialog: byId("askDialog"),
+  askTitle: byId("askTitle"),
+  askSession: byId("askSession"),
+  askDetail: byId("askDetail"),
+  askOptions: byId("askOptions"),
+  askInputWrap: byId("askInputWrap"),
+  askInput: byId("askInput"),
+  askDeny: byId("askDeny"),
+  askSend: byId("askSend")
 };
 
 // src/state.ts
@@ -68,7 +77,12 @@ var state = {
   serverSettings: null,
   serverSettingsOk: false,
   keyDrafts: {},
-  keyClears: /* @__PURE__ */ new Set()
+  keyClears: /* @__PURE__ */ new Set(),
+  asks: /* @__PURE__ */ new Map(),
+  askActive: null,
+  askSending: false,
+  askSyncing: false,
+  askDone: /* @__PURE__ */ new Set()
 };
 
 // src/dom.ts
@@ -1087,6 +1101,175 @@ async function saveServerSettings() {
   renderServerSettings();
 }
 
+// src/ask.ts
+function normalizeAsk(raw, kind) {
+  const options = Array.isArray(raw.options) ? raw.options.map((value) => String(value)) : [];
+  return {
+    id: String(raw.id || ""),
+    sessionID: String(raw.sessionID || ""),
+    kind,
+    action: String(raw.action || ""),
+    detail: String(raw.detail || ""),
+    question: String(raw.question || ""),
+    options,
+    queuedAt: Date.now()
+  };
+}
+function queueAsk(raw, kind) {
+  const request = normalizeAsk(raw || {}, kind);
+  if (!request.id || state.askDone.has(request.id) || state.asks.has(request.id)) return;
+  state.asks.set(request.id, request);
+  pumpAsk();
+}
+function dropAsk(id) {
+  if (!id) return;
+  state.asks.delete(String(id));
+  if (state.askActive && state.askActive.id === String(id)) {
+    state.askActive = null;
+    if (!state.askSending && els.askDialog.open) els.askDialog.close();
+    pumpAsk();
+  }
+}
+function pumpAsk() {
+  if (state.askActive || state.askSending) return;
+  const first = state.asks.values().next();
+  if (first.done) {
+    if (els.askDialog.open) els.askDialog.close();
+    return;
+  }
+  const request = first.value;
+  state.askActive = request;
+  const approval = request.kind === "approval";
+  els.askTitle.textContent = approval ? "C\u1EA7n ph\xEA duy\u1EC7t" : "Agent c\u1EA7n b\u1EA1n tr\u1EA3 l\u1EDDi";
+  els.askSession.textContent = request.sessionID
+    ? "Phi\xEAn " + request.sessionID.slice(-10)
+    : "";
+  els.askDetail.textContent = approval
+    ? (request.action || "tool") + (request.detail ? "\n\n" + request.detail : "")
+    : request.question || "(kh\xF4ng c\xF3 n\u1ED9i dung c\xE2u h\u1ECFi)";
+  els.askOptions.innerHTML = "";
+  for (const option of request.options) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn ask-option";
+    button.textContent = option;
+    button.addEventListener("click", () => replyAsk(option));
+    els.askOptions.appendChild(button);
+  }
+  els.askInputWrap.style.display = approval ? "none" : "";
+  els.askInput.value = "";
+  els.askDeny.textContent = approval ? "T\u1EEB ch\u1ED1i" : "B\u1ECF qua";
+  els.askSend.textContent = approval ? "Cho ph\xE9p" : "G\u1EEDi";
+  els.askSend.disabled = false;
+  els.askDeny.disabled = false;
+  if (!els.askDialog.open) {
+    if (typeof els.askDialog.showModal === "function") {
+      try {
+        els.askDialog.showModal();
+      } catch {
+        els.askDialog.setAttribute("open", "");
+      }
+    } else {
+      els.askDialog.setAttribute("open", "");
+    }
+  }
+  if (approval) els.askSend.focus();
+  else els.askInput.focus();
+}
+async function replyAsk(value) {
+  const request = state.askActive;
+  if (!request || state.askSending) return;
+  state.askSending = true;
+  els.askSend.disabled = true;
+  els.askDeny.disabled = true;
+  const approval = request.kind === "approval";
+  const url = approval
+    ? "/api/session/" + encodeURIComponent(request.sessionID) + "/permission/" + encodeURIComponent(request.id) + "/reply"
+    : "/api/session/" + encodeURIComponent(request.sessionID) + "/form/" + encodeURIComponent(request.id) + "/reply";
+  const body = approval
+    ? { approved: value === true }
+    : { answer: value === null || value === void 0 ? null : String(value) };
+  try {
+    await api(url, { method: "POST", body });
+    state.askDone.add(request.id);
+  } catch (err) {
+    if (err.status === 404) state.askDone.add(request.id);
+    else toast("G\u1EEDi c\xE2u tr\u1EA3 l\u1EDDi l\u1ED7i: " + err.message, true);
+  } finally {
+    state.asks.delete(request.id);
+    state.askActive = null;
+    state.askSending = false;
+    if (els.askDialog.open) els.askDialog.close();
+    pumpAsk();
+  }
+}
+async function syncAsks() {
+  if (state.askSyncing) return;
+  state.askSyncing = true;
+  try {
+    const [approvals, forms] = await Promise.all([
+      api("/api/chat/approvals"),
+      api("/api/chat/forms")
+    ]);
+    const seen = /* @__PURE__ */ new Set();
+    for (const [rows, kind] of [
+      [approvals && approvals.data, "approval"],
+      [forms && forms.data, "form"]
+    ]) {
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (!row || !row.id) continue;
+        seen.add(String(row.id));
+        queueAsk(row, kind);
+      }
+    }
+    const now = Date.now();
+    for (const [id, request] of state.asks) {
+      if (!seen.has(id) && now - request.queuedAt > 5e3) {
+        state.asks.delete(id);
+        if (state.askActive && state.askActive.id === id) {
+          state.askActive = null;
+          if (els.askDialog.open) els.askDialog.close();
+        }
+      }
+    }
+    pumpAsk();
+  } catch (err) {
+    if (err.status !== 401) console.warn("sync asks", err.message);
+  } finally {
+    state.askSyncing = false;
+  }
+}
+els.askSend.addEventListener("click", () => {
+  const request = state.askActive;
+  if (!request) return;
+  if (request.kind === "approval") {
+    replyAsk(true);
+    return;
+  }
+  const value = els.askInput.value.trim();
+  if (!value) {
+    toast("Ch\u1ECDn m\u1ED9t l\u1EF1a ch\u1ECDn ho\u1EB7c nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi", true);
+    return;
+  }
+  replyAsk(value);
+});
+els.askDeny.addEventListener("click", () => {
+  const request = state.askActive;
+  if (!request) return;
+  replyAsk(request.kind === "form" ? null : false);
+});
+els.askInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    els.askSend.click();
+  }
+});
+els.askDialog.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  els.askDeny.click();
+});
+
 // src/sse.ts
 function openSSE() {
   if (state.sse) {
@@ -1132,6 +1315,7 @@ function openSSE() {
     if (type === "server.connected") {
       state.sseOk = true;
       if (!state.busy) setBusy(false);
+      syncAsks();
       return;
     }
     if (type === "assistant.delta") {
@@ -1146,30 +1330,16 @@ function openSSE() {
       }
       return;
     }
-    if (type === "approval.requested" && data.sessionID) {
-      const ok = window.confirm(
-        "Cho ph\xE9p " + String(data.action || "tool") + "?\n\n" + String(data.detail || "")
-      );
-      api(
-        "/api/session/" + encodeURIComponent(data.sessionID) + "/permission/" + encodeURIComponent(String(data.id || "")) + "/reply",
-        { method: "POST", body: { approved: ok } }
-      ).catch((err) => toast("Tr\u1EA3 l\u1EDDi ph\xEA duy\u1EC7t l\u1ED7i: " + err.message, true));
+    if (type === "approval.requested") {
+      queueAsk(data, "approval");
       return;
     }
-    if (type === "form.requested" && data.sessionID) {
-      const options = Array.isArray(data.options) ? data.options : [];
-      const answer = window.prompt(
-        String(data.question || "Nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi"),
-        options.length ? options[0] : ""
-      );
-      if (answer !== null) {
-        api(
-          "/api/session/" + encodeURIComponent(data.sessionID) + "/form/" + encodeURIComponent(String(data.id || "")) + "/reply",
-          { method: "POST", body: { answer } }
-        ).catch(
-          (err) => toast("G\u1EEDi c\xE2u tr\u1EA3 l\u1EDDi l\u1ED7i: " + err.message, true)
-        );
-      }
+    if (type === "form.requested") {
+      queueAsk(data, "form");
+      return;
+    }
+    if (type === "approval.decided" || type === "form.decided") {
+      dropAsk(data.id);
       return;
     }
     if (type !== "session.updated") return;
@@ -1188,6 +1358,8 @@ function startPolling() {
   if (state.pollTimer !== null) clearInterval(state.pollTimer);
   state.pollTimer = window.setInterval(async () => {
     if (document.hidden) return;
+    await syncAsks().catch(() => {
+    });
     await loadSessions().catch(() => {
     });
     if (state.current && (state.busy || state.sseOk === false)) {
@@ -1229,6 +1401,7 @@ async function boot() {
   }
   openSSE();
   startPolling();
+  syncAsks();
 }
 els.messages.addEventListener("scroll", () => {
   state.stickBottom = isNearBottom();
@@ -1384,6 +1557,7 @@ els.messages.addEventListener("click", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
+    syncAsks();
     loadSessions();
     if (state.current) scheduleReload(0);
   }

@@ -100,7 +100,8 @@ qua lại mà không mất phiên.
 - **Kết nối backend khác**: nút ⚙ → tab `Kết nối` cho nhập địa chỉ API và secret; lưu
   vào `localStorage` (`fh.api`, `fh.secret`). Mặc định dùng cùng origin đang phục vụ UI.
 - **SSE + polling dự phòng**: nếu EventSource lỗi (ví dụ secret nhập tay không gửi được
-  header), UI tự chuyển sang polling 2 giây.
+  header), UI tự chuyển sang polling 2 giây. Polling cũng đồng bộ danh sách
+  approval/form đang chờ, nên không bị mất hộp hỏi khi SSE đứt hoặc mở lại trang.
 
 ---
 
@@ -123,11 +124,14 @@ web/index.html + web/assets/app.js ──GET /───────────�
   - `server.connected` khi mở.
   - `assistant.delta` khi model stream chữ (`kind=content|reasoning`).
   - `approval.requested` / `form.requested` khi agent cần người dùng quyết định.
+    Khi SSE mở/reconnect, server gửi lại các yêu cầu đang chờ để client không bỏ lỡ.
   - `session.updated` khi có phiên mới/đổi trạng thái/có event mới.
 - UI hiển thị delta trực tiếp trong bong bóng `assistant` đang chạy, rồi tải lại
   transcript khi lượt xong. File JSONL vẫn là nguồn sự thật; delta không được ghi log.
-- Với `approval.requested`, UI dùng hộp thoại `confirm`; với `form.requested`, dùng
-  `prompt` (kèm option đầu tiên). Client native có thể làm UI đẹp hơn qua cùng endpoint.
+- Với `approval.requested` / `form.requested`, UI mở **hộp thoại trong trang** với
+  nút Cho phép/Từ chối và các lựa chọn của form — không dùng `confirm`/`prompt`
+  của browser (thường bị chặn trong WebView Android). UI cũng poll
+  `/api/chat/approvals` + `/api/chat/forms` mỗi 2 giây để bắt yêu cầu bị lỡ.
 - Thư mục UI có thể đổi bằng `HARNESS_WEB=/duong/dan/web`.
 
 ### Stream token và approval
