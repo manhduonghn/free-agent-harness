@@ -86,6 +86,13 @@ qua lại mà không mất phiên.
   mới.
 - **Hiển thị tool call**: tên tool, trạng thái `đang chạy / xong / lỗi`, input JSON, output,
   lỗi; bấm header để mở/đóng.
+- **Dòng trạng thái đúng thực tế**: `chờ bạn phê duyệt…`, `chờ bạn trả lời…`,
+  `đang chạy shell…`, `đang suy luận…`, `đang gọi model…`, `đang dừng lượt…`,
+  `trực tuyến`/`đang polling` thay vì luôn hiện `đang chạy…`. Khi lượt xong, server
+  phát `session.updated {running:false}` và UI bỏ trạng thái bận ngay.
+- **Huy hiệu chế độ duyệt**: cạnh dòng trạng thái luôn hiển thị
+  `plan/suggest/auto-edit/full-auto`. Tooltip ghi rõ: `read/glob/ls/grep` miễn duyệt;
+  `search/fetch` và `bash` có ra mạng luôn hỏi, kể cả `full-auto`.
 - **Suy luận** (nếu provider trả) nằm trong khối `<details>` gọn; khi đang chạy,
   phần suy luận được stream trực tiếp và mở sẵn để theo dõi.
 - **Cài đặt harness** (nút ⚙ → tab `AI & Token` / `Mặc định`): chọn gateway và model

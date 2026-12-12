@@ -275,6 +275,10 @@
   .status-dot.live { background: var(--green); }
   .status-dot.busy { background: var(--yellow); animation: pulse 1.2s infinite; }
   .status-dot.off { background: var(--red); }
+  .mode-pill {
+    border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px;
+    font-size: 10.5px; color: var(--muted); white-space: nowrap;
+  }
 
   dialog {
     border: 1px solid var(--line); background: var(--bg-soft); color: var(--text);
@@ -436,7 +440,7 @@
         <button class="send" id="sendBtn" title="Gửi">↑</button>
       </div>
       <div class="hint">
-        <span class="status-line"><span class="status-dot off" id="statusDot"></span><span id="statusText">đang kết nối…</span></span>
+        <span class="status-line"><span class="status-dot off" id="statusDot"></span><span id="statusText">đang kết nối…</span><span class="mode-pill" id="modeBadge" hidden></span></span>
         · có thể đính kèm ảnh (data URL) khi model hỗ trợ vision
       </div>
     </div>
@@ -526,7 +530,7 @@
   </div>
 </dialog>
 
-<dialog id="askDialog" class="ask-dialog">
+<dialog id="askDialog" class="ask-dialog" tabindex="-1">
   <div class="dialog-body">
     <h3 id="askTitle">Cần phê duyệt</h3>
     <div class="ask-session" id="askSession"></div>

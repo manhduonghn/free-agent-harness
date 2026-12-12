@@ -252,27 +252,47 @@ impl LiveSession {
                     ("running", Json::Bool(true)),
                 ]),
             );
-            run_turn(&state, &cell, &cell.session, &job);
+            // Một panic trong tool/parse không được phép làm `pending` kẹt mãi
+            // (UI sẽ hiển thị "đang chạy…" vĩnh viễn). Bọc lại, luôn giảm
+            // pending và luôn phát trạng thái idle.
+            let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_turn(&state, &cell, &cell.session, &job);
+            }));
             cell.pending.fetch_sub(1, Ordering::Relaxed);
             cell.cancel.store(false, Ordering::Relaxed);
-            {
+            if turn.is_err() {
+                let message = "lượt chạy panic; đã dọn trạng thái để phiên không kẹt";
+                let _ = cell.session.append(
+                    "error",
+                    session::object(vec![
+                        ("message", Json::Str(message.to_string())),
+                        ("phase", Json::Str("panic".to_string())),
+                    ]),
+                );
+                let _ = cell.session.append(
+                    "turn.aborted",
+                    session::object(vec![
+                        ("reason", Json::Str("error".to_string())),
+                        ("message", Json::Str(message.to_string())),
+                    ]),
+                );
+                let mut meta = cell.meta.lock().unwrap_or_else(|err| err.into_inner());
+                meta.outcome = "failed".to_string();
+            }
+            let outcome = {
                 let mut meta = cell.meta.lock().unwrap_or_else(|err| err.into_inner());
                 meta.updated_ms = now_ms();
-            }
+                meta.outcome.clone()
+            };
+            let remaining = cell.pending.load(Ordering::Relaxed);
             state.publish(
                 "session.updated",
                 session::object(vec![
                     ("sessionID", Json::Str(cell.session.id.clone())),
-                    (
-                        "outcome",
-                        Json::Str(
-                            cell.meta
-                                .lock()
-                                .unwrap_or_else(|err| err.into_inner())
-                                .outcome
-                                .clone(),
-                        ),
-                    ),
+                    ("outcome", Json::Str(outcome)),
+                    ("running", Json::Bool(remaining > 0)),
+                    ("busy", Json::Bool(remaining > 0)),
+                    ("pending", Json::Num(remaining as f64)),
                 ]),
             );
             state.save();
@@ -370,6 +390,14 @@ fn run_turn(state: &Arc<State>, live: &Arc<LiveSession>, session: &Session, job:
     config.agent = agent.clone();
     config.apply_model_budget(&settings.provider, &settings.model, &state.catalog);
     let watch_stop = Arc::new(AtomicBool::new(false));
+    // Nếu run_turn panic, guard này dừng watcher để không rò thread.
+    struct StopWatcher(Arc<AtomicBool>);
+    impl Drop for StopWatcher {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let _stop_watcher = StopWatcher(Arc::clone(&watch_stop));
     let watcher = {
         let state = Arc::clone(state);
         let watched = Arc::clone(&live.session);
@@ -2990,8 +3018,10 @@ mod tests {
         assert!(EMBEDDED_INDEX.contains("Harness Chat"));
         assert!(EMBEDDED_INDEX.contains("/web/app.js"));
         assert!(EMBEDDED_INDEX.contains("askDialog"));
+        assert!(EMBEDDED_INDEX.contains("modeBadge"));
         assert!(EMBEDDED_APP.contains("/api/session"));
         assert!(EMBEDDED_APP.contains("syncAsks"));
+        assert!(EMBEDDED_APP.contains("refreshStatus"));
     }
 
     #[test]
@@ -2999,6 +3029,70 @@ mod tests {
         assert!(client_disconnected("Broken pipe (os error 32)"));
         assert!(client_disconnected("Connection reset by peer (os error 104)"));
         assert!(!client_disconnected("không bind được 127.0.0.1:8787"));
+    }
+
+    #[test]
+    fn failed_turn_clears_busy_and_publishes_idle() {
+        let home = std::env::temp_dir().join(format!(
+            "harness-serve-idle-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let workdir = home.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        let settings = Settings {
+            workdir: workdir.clone(),
+            session_home: home.clone(),
+            health_path: home.join("health.json"),
+            provider: "local".to_string(),
+            model: "test".to_string(),
+            base_url: Some("http://127.0.0.1:9".to_string()),
+            pinned: true,
+            allow_paid: false,
+            approval: "suggest".to_string(),
+        };
+        let catalog = Catalog {
+            providers: vec![crate::config::ProviderSpec {
+                id: "local".to_string(),
+                base_url: "http://127.0.0.1:9".to_string(),
+                auth: "none".to_string(),
+                api_key_env: None,
+                train_on_prompts: false,
+                models: vec![crate::config::ModelSpec {
+                    id: "test".to_string(),
+                    free: Some(true),
+                    context: 8_192,
+                    max_output: 1_024,
+                }],
+            }],
+            routes: vec![crate::config::RouteSpec {
+                name: "local".to_string(),
+                chain: vec![("local".to_string(), "test".to_string())],
+            }],
+            defaults: BTreeMap::new(),
+        };
+        let state = Arc::new(load_state(settings, catalog, None, None, home.clone()).unwrap());
+        let record = state.create(workdir.to_str().unwrap(), "build").unwrap();
+        let rx = state.bus.subscribe();
+        record.enqueue(&state, "chào".to_string());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while record.busy() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!record.busy(), "pending chưa về 0 sau khi lượt thất bại");
+        let mut saw_idle = false;
+        while let Ok(event) = rx.try_recv() {
+            if event.get("type").and_then(Json::as_str) != Some("session.updated") {
+                continue;
+            }
+            let data = event.get("data").unwrap_or(&Json::Null);
+            if data.get("running").and_then(Json::as_bool) == Some(false) {
+                saw_idle = true;
+            }
+        }
+        assert!(saw_idle, "thiếu session.updated running=false khi lượt xong");
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -48,7 +48,8 @@ var els = {
   askInputWrap: byId("askInputWrap"),
   askInput: byId("askInput"),
   askDeny: byId("askDeny"),
-  askSend: byId("askSend")
+  askSend: byId("askSend"),
+  modeBadge: byId("modeBadge")
 };
 
 // src/state.ts
@@ -69,6 +70,7 @@ var state = {
   stopping: false,
   sse: null,
   sseOk: false,
+  connError: "",
   pollTimer: null,
   reloadTimer: null,
   loading: false,
@@ -266,6 +268,7 @@ function updateLiveNode() {
   if (!state.live && !state.liveReasoning) {
     const node2 = document.getElementById("liveRow");
     if (node2) node2.remove();
+    refreshStatus();
     return;
   }
   const node = ensureLiveNode();
@@ -288,8 +291,15 @@ function updateLiveNode() {
     text.hidden = true;
     text.innerHTML = "";
   }
-  indicator.textContent = state.liveReasoning && !state.live ? "\u0110ang suy lu\u1EADn\u2026" : "\u0110ang tr\u1EA3 l\u1EDDi\u2026";
+  const tool = runningToolPart();
+  if (tool) {
+    const meta = toolLabel(tool.name, tool.state && tool.state.input);
+    indicator.textContent = "\u0110ang " + String(meta.label || "ch\u1EA1y tool").toLowerCase() + "\u2026";
+  } else {
+    indicator.textContent = state.liveReasoning && !state.live ? "\u0110ang suy lu\u1EADn\u2026" : "\u0110ang tr\u1EA3 l\u1EDDi\u2026";
+  }
   scrollToBottom(false);
+  refreshStatus();
 }
 function renderMessages(forceScroll = false) {
   const keepBottom = forceScroll || isNearBottom();
@@ -304,6 +314,7 @@ function renderMessages(forceScroll = false) {
         }
       })()
     ) + "</div></div>";
+    refreshStatus();
     return;
   }
   if (!state.messages.length && !state.live && !state.liveReasoning) {
@@ -311,6 +322,7 @@ function renderMessages(forceScroll = false) {
     div.className = "empty";
     div.innerHTML = '<h2>B\u1EAFt \u0111\u1EA7u th\xF4i</h2><div>Nh\u1EADp y\xEAu c\u1EA7u b\xEAn d\u01B0\u1EDBi. Agent c\xF3 th\u1EC3 \u0111\u1ECDc/s\u1EEDa file v\xE0 ch\u1EA1y l\u1EC7nh trong th\u01B0 m\u1EE5c phi\xEAn.</div><div class="pill">' + escapeHtml(state.current.location && state.current.location.directory || "") + "</div>";
     els.messages.appendChild(div);
+    refreshStatus();
     return;
   }
   for (const message of state.messages) {
@@ -318,6 +330,7 @@ function renderMessages(forceScroll = false) {
   }
   if (state.live || state.liveReasoning) updateLiveNode();
   if (keepBottom) scrollToBottom(true);
+  refreshStatus();
 }
 function messageRow(message) {
   const row = document.createElement("div");
@@ -588,22 +601,78 @@ async function setAgent(agent) {
 }
 
 // src/status.ts
+function pendingAsk() {
+  if (state.askActive) return state.askActive;
+  const first = state.asks.values().next();
+  return first.done ? null : first.value;
+}
+function runningToolPart() {
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    const message = state.messages[i];
+    if (!message || message.type !== "assistant") continue;
+    const parts = Array.isArray(message.content) ? message.content : [];
+    for (let j = parts.length - 1; j >= 0; j -= 1) {
+      const part = parts[j];
+      if (part && part.type === "tool" && part.state && part.state.status === "running") {
+        return part;
+      }
+    }
+  }
+  return null;
+}
+function statusLabel() {
+  const ask = pendingAsk();
+  if (ask) return ask.kind === "form" ? "ch\u1EDD b\u1EA1n tr\u1EA3 l\u1EDDi\u2026" : "ch\u1EDD b\u1EA1n ph\xEA duy\u1EC7t\u2026";
+  const tool = runningToolPart();
+  if (tool) {
+    const meta = toolLabel(tool.name, tool.state && tool.state.input);
+    return "\u0111ang " + String(meta.label || "ch\u1EA1y tool").toLowerCase() + "\u2026";
+  }
+  if (state.busy) {
+    if (state.stopping) return "\u0111ang d\u1EEBng l\u01B0\u1EE3t\u2026";
+    if (state.liveReasoning && !state.live) return "\u0111ang suy lu\u1EADn\u2026";
+    if (state.live) return "\u0111ang tr\u1EA3 l\u1EDDi\u2026";
+    return "\u0111ang g\u1ECDi model\u2026";
+  }
+  if (!state.sseOk && state.connError) return state.connError;
+  return state.sseOk ? "tr\u1EF1c tuy\u1EBFn" : "\u0111ang polling";
+}
+function refreshStatus() {
+  const text = statusLabel();
+  if (els.statusText) els.statusText.textContent = text;
+  const dot = state.busy || state.askActive || state.asks.size > 0 ? "busy" : state.sseOk ? "live" : "off";
+  if (els.statusDot) els.statusDot.className = "status-dot " + dot;
+}
 function setBusy(busy) {
   state.busy = !!busy;
   if (!state.busy) state.stopping = false;
   els.stop.hidden = !state.busy;
   els.stop.disabled = state.stopping;
   els.stop.textContent = state.stopping ? "\u0110ang d\u1EEBng\u2026" : "\u25A0 D\u1EEBng";
-  els.statusDot.className = "status-dot " + (state.busy ? "busy" : state.sseOk ? "live" : "off");
-  els.statusText.textContent = state.busy ? state.stopping ? "\u0111ang d\u1EEBng l\u01B0\u1EE3t\u2026" : "\u0111ang ch\u1EA1y\u2026" : state.sseOk ? "tr\u1EF1c tuy\u1EBFn" : "\u0111ang polling";
+  refreshStatus();
   els.emptyStatus.textContent = backendLabel();
 }
 function setStatusOff(err) {
   state.sseOk = false;
-  if (!state.busy) {
-    els.statusDot.className = "status-dot off";
-    els.statusText.textContent = err && err.status === 401 ? "ch\u01B0a \u0111\u0103ng nh\u1EADp / sai secret" : "m\u1EA5t k\u1EBFt n\u1ED1i (\u0111ang th\u1EED l\u1EA1i)";
-  }
+  state.connError = err && err.status === 401 ? "ch\u01B0a \u0111\u0103ng nh\u1EADp / sai secret" : "m\u1EA5t k\u1EBFt n\u1ED1i (\u0111ang th\u1EED l\u1EA1i)";
+  refreshStatus();
+}
+function modeLabel(mode) {
+  const map = {
+    plan: "plan \xB7 ch\u1EC9 \u0111\u1ECDc",
+    suggest: "suggest \xB7 h\u1ECFi khi ghi/ch\u1EA1y/m\u1EA1ng",
+    "auto-edit": "auto-edit \xB7 t\u1EF1 ghi file, h\u1ECFi shell/m\u1EA1ng",
+    "full-auto": "full-auto \xB7 t\u1EF1 ghi/ch\u1EA1y, h\u1ECFi m\u1EA1ng"
+  };
+  return map[mode] || "";
+}
+function updateModeBadge(mode) {
+  if (!els.modeBadge) return;
+  const current = String(mode || state.serverSettings && state.serverSettings.approval || "");
+  const label = modeLabel(current);
+  els.modeBadge.textContent = label;
+  els.modeBadge.hidden = !label;
+  els.modeBadge.title = label ? "Ch\u1EBF \u0111\u1ED9 duy\u1EC7t hi\u1EC7n t\u1EA1i: " + label + ". \u0110\u1ECDc file v\xE0 t\xECm file lu\xF4n mi\u1EC5n duy\u1EC7t; search/fetch lu\xF4n h\u1ECFi." : "";
 }
 
 // src/sessions.ts
@@ -624,9 +693,17 @@ function renderSessions() {
     if (busy) btn.classList.add("busy");
     const model = session.model || {};
     const sub = session.location && session.location.directory || model.id || "";
+    let waiting = false;
+    for (const ask of state.asks.values()) {
+      if (ask.sessionID === session.id) {
+        waiting = true;
+        break;
+      }
+    }
     btn.innerHTML = '<span class="dot"></span><span class="meta"><span class="title"></span><span class="sub"></span></span>';
     btn.querySelector(".title").textContent = session.title || "Phi\xEAn m\u1EDBi";
-    btn.querySelector(".sub").textContent = (busy ? "\u0111ang ch\u1EA1y \xB7 " : "") + ago(session.time && session.time.updated) + (sub ? " \xB7 " + sub : "");
+    const prefix = waiting ? "ch\u1EDD ph\xEA duy\u1EC7t \xB7 " : busy ? "\u0111ang ch\u1EA1y \xB7 " : "";
+    btn.querySelector(".sub").textContent = prefix + ago(session.time && session.time.updated) + (sub ? " \xB7 " + sub : "");
     btn.title = sub;
     btn.addEventListener("click", () => selectSession(session.id));
     els.sessions.appendChild(btn);
@@ -1039,6 +1116,7 @@ function renderServerSettings() {
     els.settingsProvider.appendChild(opt);
     els.settingsModel.innerHTML = "";
     els.settingsPath.textContent = "B\u1EA3n backend n\xE0y ch\u01B0a c\xF3 /api/settings. Ch\u1EC9 l\u01B0u \u0111\u01B0\u1EE3c c\u1EA5u h\xECnh k\u1EBFt n\u1ED1i tr\xEAn tr\xECnh duy\u1EC7t.";
+    updateModeBadge("");
     return;
   }
   const auto = document.createElement("option");
@@ -1055,7 +1133,8 @@ function renderServerSettings() {
   }
   els.settingsProvider.value = data.pinned ? data.provider || "" : "";
   fillSettingsModels();
-  els.settingsApproval.value = data.approval || "full-auto";
+  els.settingsApproval.value = data.approval || "suggest";
+  updateModeBadge(data.approval);
   els.settingsReasoning.checked = state.reasoning;
   els.settingsStream.checked = data.stream !== false;
   els.settingsPath.textContent = "Token l\u01B0u tr\xEAn server t\u1EA1i " + (data.settings_path || "settings.json") + " (kh\xF4ng hi\u1EC3n th\u1ECB l\u1EA1i sau khi l\u01B0u).";
@@ -1120,6 +1199,7 @@ function queueAsk(raw, kind) {
   if (!request.id || state.askDone.has(request.id) || state.asks.has(request.id)) return;
   state.asks.set(request.id, request);
   pumpAsk();
+  refreshStatus();
 }
 function dropAsk(id) {
   if (!id) return;
@@ -1129,12 +1209,14 @@ function dropAsk(id) {
     if (!state.askSending && els.askDialog.open) els.askDialog.close();
     pumpAsk();
   }
+  refreshStatus();
 }
 function pumpAsk() {
   if (state.askActive || state.askSending) return;
   const first = state.asks.values().next();
   if (first.done) {
     if (els.askDialog.open) els.askDialog.close();
+    refreshStatus();
     return;
   }
   const request = first.value;
@@ -1173,8 +1255,14 @@ function pumpAsk() {
       els.askDialog.setAttribute("open", "");
     }
   }
-  if (approval) els.askSend.focus();
-  else els.askInput.focus();
+  // Không auto-focus nút Cho phép: Enter/space từ bàn phím có thể vô tình
+  // chấp nhận quyền. Focus vào dialog; form thì focus ô nhập.
+  try {
+    els.askDialog.focus();
+  } catch {
+  }
+  if (!approval) els.askInput.focus();
+  refreshStatus();
 }
 async function replyAsk(value) {
   const request = state.askActive;
@@ -1201,6 +1289,7 @@ async function replyAsk(value) {
     state.askSending = false;
     if (els.askDialog.open) els.askDialog.close();
     pumpAsk();
+    refreshStatus();
   }
 }
 async function syncAsks() {
@@ -1234,6 +1323,7 @@ async function syncAsks() {
       }
     }
     pumpAsk();
+    refreshStatus();
   } catch (err) {
     if (err.status !== 401) console.warn("sync asks", err.message);
   } finally {
@@ -1297,11 +1387,13 @@ function openSSE() {
   state.sse = source;
   source.onopen = () => {
     state.sseOk = true;
-    if (!state.busy) setBusy(false);
+    state.connError = "";
+    refreshStatus();
   };
   source.onerror = () => {
     state.sseOk = false;
-    if (!state.busy) setBusy(false);
+    state.connError = "m\u1EA5t k\u1EBFt n\u1ED1i (v\u1EABn \u0111ang polling)";
+    refreshStatus();
   };
   source.onmessage = (event) => {
     let payload;
@@ -1314,7 +1406,8 @@ function openSSE() {
     const data = payload && payload.data || {};
     if (type === "server.connected") {
       state.sseOk = true;
-      if (!state.busy) setBusy(false);
+      state.connError = "";
+      refreshStatus();
       syncAsks();
       return;
     }
@@ -1344,7 +1437,11 @@ function openSSE() {
     }
     if (type !== "session.updated") return;
     if (state.current && data.sessionID === state.current.id) {
-      if (data.running) setBusy(true);
+      if (data.running === true) setBusy(true);
+      if (data.running === false) {
+        state.stopping = false;
+        setBusy(false);
+      }
       if (data.interrupt) {
         state.stopping = true;
         setBusy(true);
@@ -1394,7 +1491,7 @@ async function boot() {
   els.newDir.value = state.defaultDir;
   renderMessages(true);
   await loadInfo();
-  await Promise.all([loadModels(), loadAgents()]);
+  await Promise.all([loadModels(), loadAgents(), loadServerSettings()]);
   await loadSessions();
   if (state.sessions.length) {
     await openSession(state.sessions[0].id);

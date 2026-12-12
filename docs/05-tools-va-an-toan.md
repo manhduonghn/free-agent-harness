@@ -381,6 +381,9 @@ cho phép; muốn tắt hẳn thì đặt `enabled = false`.
   quay lại luồng approval bình thường.
 - `[tools.bash].network` (config mẫu: `true`): đặt `false` để chặn cứng lệnh
   mạng đã biết (`curl`, `wget`, `git clone`, `pkg install/update`...).
+- Lệnh `bash` có ra mạng được phân loại là quyền `network`, không phải `exec`:
+  `full-auto` vẫn **hỏi** trước khi chạy `curl`/`wget`/`git clone`... Giới hạn
+  này để "tự làm mọi thứ" không biến thành tự động gửi dữ liệu ra ngoài.
 
 ---
 

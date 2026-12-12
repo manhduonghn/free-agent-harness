@@ -579,7 +579,13 @@ impl ToolRuntime {
             }
             "bash" => {
                 let command = args.get("command").and_then(Json::as_str).unwrap_or("");
-                ("exec", command.to_string())
+                // Lệnh shell có ra mạng (curl/wget/git clone/... ) thuộc quyền
+                // `network`, không phải `exec`: full-auto vẫn phải hỏi.
+                if let Some(label) = network_command(command) {
+                    ("network", format!("bash {label}: {command}"))
+                } else {
+                    ("exec", command.to_string())
+                }
             }
             "exec" => {
                 let path = args.get("path").and_then(Json::as_str).unwrap_or("");
@@ -3535,6 +3541,102 @@ mod tests {
         let denied = tools.execute("bash", &args(&[("command", s("pkg install curl"))]));
         assert!(!denied.ok, "{}", denied.output);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn approval_matrix_is_explicit() {
+        let mut tools = runtime("approval-matrix");
+        let log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&log);
+        tools.set_approval(
+            "suggest",
+            Some(Box::new(move |action, detail| {
+                sink.lock()
+                    .unwrap()
+                    .push(format!("{action}:{detail}"));
+                false
+            })),
+        );
+        let read = args(&[("path", s("a.txt"))]);
+        let write = args(&[("path", s("a.txt")), ("content", s("x"))]);
+        let bash = args(&[("command", s("echo hi"))]);
+        let net_bash = args(&[("command", s("curl https://example.com"))]);
+        let search = args(&[("query", s("rust"))]);
+        let fetch = args(&[("url", s("https://example.com"))]);
+        // Read-only luôn miễn phê duyệt, kể cả ở suggest.
+        for name in ["read", "glob", "ls", "grep", "todo"] {
+            assert!(tools.check_approval(name, &read).is_none(), "{name}");
+        }
+        // suggest: ghi / shell / mạng đều phải hỏi.
+        assert!(tools.check_approval("write", &write).is_some());
+        assert!(tools.check_approval("bash", &bash).is_some());
+        assert!(tools.check_approval("bash", &net_bash).is_some());
+        assert!(tools.check_approval("search", &search).is_some());
+        assert!(tools.check_approval("fetch", &fetch).is_some());
+        assert_eq!(log.lock().unwrap().len(), 5);
+        assert!(log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.starts_with("network:bash curl")));
+
+        // auto-edit: chỉ write được tự động; shell và mạng vẫn hỏi.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tools.set_approval(
+            "auto-edit",
+            Some(Box::new(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                false
+            })),
+        );
+        assert!(tools.check_approval("write", &write).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(tools.check_approval("bash", &bash).is_some());
+        assert!(tools.check_approval("bash", &net_bash).is_some());
+        assert!(tools.check_approval("search", &search).is_some());
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+
+        // full-auto: write + shell thường tự động, nhưng bash ra mạng và
+        // search/fetch vẫn hỏi.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tools.set_approval(
+            "full-auto",
+            Some(Box::new(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                false
+            })),
+        );
+        assert!(tools.check_approval("write", &write).is_none());
+        assert!(tools.check_approval("bash", &bash).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
+        assert!(tools.check_approval("bash", &net_bash).is_some());
+        assert!(tools.check_approval("search", &search).is_some());
+        assert!(tools.check_approval("fetch", &fetch).is_some());
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+
+        // plan: chặn mọi thay đổi, không cần gọi handler.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tools.set_approval(
+            "plan",
+            Some(Box::new(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            })),
+        );
+        for (name, payload) in [
+            ("write", &write),
+            ("bash", &bash),
+            ("bash", &net_bash),
+            ("search", &search),
+            ("fetch", &fetch),
+        ] {
+            let denied = tools.check_approval(name, payload).unwrap_or_default();
+            assert!(denied.contains("mode=plan"), "{name}: {denied}");
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 
     #[test]

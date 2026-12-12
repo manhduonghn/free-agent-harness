@@ -220,3 +220,13 @@
 - `exec_paths` chỉ là allowlist cho `exec`; không thay đổi path jail của
   `read`/`write`/`edit`. `copy=true` hữu ích khi mount báo exec nhưng SELinux
   vẫn chặn `execve`.
+- Số test tại v0.1.9: **125** (+1 test Android Download `#[ignore]`). Test mới
+  khóa hành vi: read-only miễn duyệt; suggest hỏi write/exec/network; auto-edit
+  chỉ tự write; full-auto tự write/exec thường nhưng vẫn hỏi search/fetch và
+  bash có ra mạng; plan chặn tất cả.
+- Đã chạy end-to-end thật với Kilo gateway (không cần key): lượt thường và lượt
+  có approval `bash` đều kết thúc, `busy` về 0. Đây là cách kiểm chứng “treo
+  đang chạy” mà không cần WebView: poll `/api/session` và
+  `/api/chat/approvals` bằng curl.
+- `pkill -f 'harness-host serve'` có thể khớp chính dòng lệnh shell đang chạy
+  (exit 143); nên dừng server bằng PID đã lưu thay vì pkill theo pattern.

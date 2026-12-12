@@ -243,3 +243,30 @@
 - Thứ tự cài: `openssl` trước `curl`; `--no-update` = chỉ chẩn đoán (không cài
   gói, không update harness), `--no-packages` = chỉ update harness.
 - `HARNESS_REPAIR_CMD` cho phép môi trường đặc biệt thay lệnh sửa gói.
+
+## 2026-12-12 — Trạng thái web đúng thực tế + khóa quyền mạng (v0.1.9)
+
+- Bối cảnh: UI luôn hiện “đang chạy…” kể cả khi đang chờ phê duyệt/đang dừng;
+  lượt chạy có thể kẹt `busy` nếu worker panic trước khi giảm `pending`; và
+  `bash` có ra mạng (curl/wget/git clone...) bị xếp vào quyền `exec` nên
+  `full-auto` tự chạy, trái với tài liệu “network luôn hỏi”.
+- Lựa chọn:
+  - Worker bọc `run_turn` trong `catch_unwind`, luôn `pending.fetch_sub`, ghi
+    event lỗi và phát `session.updated {running:false, outcome, pending}`.
+  - UI suy trạng thái từ dữ liệu thật: chờ phê duyệt / chờ trả lời form / đang
+    chạy tool cụ thể / đang suy luận / đang dừng / trực tuyến / polling / mất
+    kết nối. `running:false` xóa busy ngay, không chờ poll 2 giây.
+  - Huy hiệu chế độ duyệt luôn hiển thị cạnh trạng thái; tooltip nói rõ tool
+    chỉ đọc miễn duyệt và `search`/`fetch`/`bash` ra mạng luôn hỏi.
+  - `check_approval` phân loại `bash` có ra mạng thành `network`; `full-auto`
+    vẫn phải hỏi. `safe_readonly_command` vẫn miễn duyệt cho lệnh kiểm tra
+    phiên bản không có ký tự shell.
+- Kiểm chứng:
+  - `cargo test --workspace`: **125 pass, 0 fail, 1 ignored** (thêm test ma
+    trận approval và test lượt lỗi luôn trả `busy=0` + phát `running:false`).
+  - Chạy thật `harness-host 0.1.9` với Kilo gateway: lượt thường xong sau 20s
+    (`busy` về 0, `outcome=succeeded`); lượt cần `bash` hiện approval
+    `exec: echo hi`, trả lời 204 rồi lượt xong `succeeded`.
+  - Ở `full-auto`, lệnh `bash curl ...` vẫn sinh approval `action=network`,
+    xác nhận không còn tự chạy lệnh mạng.
+- Kế hoạch release: bump `0.1.9`, tag `v0.1.9`, theo dõi CI + Release.
