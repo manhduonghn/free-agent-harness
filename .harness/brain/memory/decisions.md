@@ -310,3 +310,7 @@
   để chạy từ thư mục khác vẫn không hỏi.
 - Đánh đổi: agent có thể gửi dữ liệu workspace ra mạng mà không hỏi; chỉ dùng cho
   máy cá nhân đã tin tưởng. Muốn quay lại hỏi: đổi mode `full-auto`/`suggest`.
+- Đã phát hành: tag `v0.1.11` trên `f4eb3b0`; CI + Release success (main và tag);
+  asset Android tải qua proxy, `sha256sum -c` OK, binary in `harness 0.1.11`.
+- Máy này đã đặt `~/.local/share/free-harness/settings.json` = approval `yolo`;
+  launcher `bin/harness` dùng `rust/target/release/harness-host` bản 0.1.11.
