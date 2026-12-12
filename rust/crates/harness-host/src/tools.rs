@@ -264,7 +264,9 @@ impl ToolRuntime {
         // `[sandbox].exec_paths`: chỉ cho tool `exec` chạy file, không mở read/write
         // ngoài workspace.
         let exec_paths = configured_exec_paths(&table);
-        let bash_network = crate::toml_lite::get_bool(&table, "tools.bash.network", false);
+        // Network trong bash mặc định cho phép nhưng vẫn qua approval; đặt
+        // `[tools.bash].network = false` để chặn cứng (không hỏi).
+        let bash_network = crate::toml_lite::get_bool(&table, "tools.bash.network", true);
         let mut disabled_tools = BTreeSet::new();
         for tool in ["read", "write", "edit", "glob", "grep", "ls", "bash", "exec", "task"] {
             let enabled = crate::toml_lite::get_bool(
@@ -559,6 +561,16 @@ impl ToolRuntime {
 
     /// Trả lỗi nếu tool cần phê duyệt và người dùng từ chối.
     fn check_approval(&mut self, name: &str, args: &Json) -> Option<String> {
+        // Lệnh chỉ đọc/kiểm tra phiên bản không cần hỏi: tránh treo UI 5 phút
+        // cho `python3 --version`, `pkg list-installed`, `command -v ...`.
+        // Vẫn chặn redirection/pipe để không lách qua shell.
+        if name == "bash" {
+            if let Some(command) = args.get("command").and_then(Json::as_str) {
+                if safe_readonly_command(command) {
+                    return None;
+                }
+            }
+        }
         let (action, detail) = match name {
             "read" | "glob" | "ls" | "grep" | "todo" => return None,
             "write" | "edit" => {
@@ -820,9 +832,15 @@ impl ToolRuntime {
         let limit = optional_u64(args, "limit")
             .unwrap_or(self.read_max_lines as u64)
             .clamp(1, self.read_max_lines as u64) as usize;
-        let size = fs::metadata(&path)
-            .map_err(|err| format!("không đọc được {}: {err}", path.display()))?
-            .len();
+        let meta = fs::metadata(&path)
+            .map_err(|err| format!("không đọc được {}: {err}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "không phải file thường: {} (FIFO/thiết bị/thư mục có thể làm treo read)",
+                path.display()
+            ));
+        }
+        let size = meta.len();
         if size > MAX_FILE_BYTES {
             return Err(format!(
                 "file quá lớn ({size} byte > {MAX_FILE_BYTES}); dùng grep thay vì read"
@@ -885,6 +903,14 @@ impl ToolRuntime {
         }
         let relative = self.relative(&path);
         let existing = fs::metadata(&path).ok();
+        if let Some(meta) = &existing {
+            if !meta.is_file() {
+                return Err(format!(
+                    "không ghi đè lên file không phải file thường: {}",
+                    path.display()
+                ));
+            }
+        }
         if self.require_read_before_edit {
             if let Some(meta) = existing {
                 if meta.len() > 0 {
@@ -934,6 +960,14 @@ impl ToolRuntime {
             .ok_or_else(|| "thiếu newString".to_string())?;
         if old.is_empty() {
             return Err("oldString rỗng".to_string());
+        }
+        let meta = fs::metadata(&path)
+            .map_err(|err| format!("không đọc được {}: {err}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "không phải file thường: {} (không thể edit)",
+                path.display()
+            ));
         }
         let text = fs::read_to_string(&path)
             .map_err(|err| format!("không đọc được {}: {err}", path.display()))?;
@@ -1033,7 +1067,9 @@ impl ToolRuntime {
         if !self.bash_network {
             if let Some(label) = network_command(command) {
                 return Err(format!(
-                    "lệnh mạng bị chặn vì [tools.bash].network = false: {label}"
+                    "lệnh mạng bị chặn vì [tools.bash].network = false: {label}; \
+                     đặt `network = true` trong config/harness.toml nếu muốn cho phép, \
+                     hoặc dùng tool `fetch`/`search` đã kiểm soát"
                 ));
             }
         }
@@ -1529,6 +1565,17 @@ fn sanitize_env(command: &mut Command) {
             command.env_remove(&key);
         }
     }
+    // Không có TTY: tắt pager/editor và prompt credential để lệnh không treo.
+    command
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat")
+        .env("SYSTEMD_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .env("PIP_NO_INPUT", "1")
+        .env("TERM", "dumb");
 }
 
 #[cfg(unix)]
@@ -2283,6 +2330,89 @@ pub fn dangerous_command(command: &str) -> Option<&'static str> {
     None
 }
 
+/// Lệnh chỉ đọc/kiểm tra phiên bản: đủ an toàn để bỏ qua approval.
+///
+/// Chỉ nhận đúng chương trình + tham số đã biết; từ chối mọi ký tự shell
+/// (`;`, `&`, `|`, `$`, backtick, redirect, quote, ngoặc) để không thể chèn
+/// lệnh khác. Không bao gồm lệnh sửa file, cài gói hay gọi mạng.
+fn safe_readonly_command(command: &str) -> bool {
+    const VERSION_PROGRAMS: &[&str] = &[
+        "python", "python3", "pip", "pip3", "node", "npm", "pnpm", "yarn", "bun", "deno",
+        "cargo", "rustc", "rustup", "go", "java", "javac", "cc", "gcc", "clang", "make",
+        "cmake", "perl", "ruby", "php", "lua", "git", "pkg", "apt", "apt-get", "dpkg",
+        "rpm", "pacman", "apk", "uname",
+    ];
+    if command.chars().any(|ch| {
+        matches!(
+            ch,
+            '\n' | '\r'
+                | ';'
+                | '&'
+                | '|'
+                | '$'
+                | '`'
+                | '>'
+                | '<'
+                | '('
+                | ')'
+                | '{'
+                | '}'
+                | '"'
+                | '\''
+                | '\\'
+        )
+    }) {
+        return false;
+    }
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let Some((program, args)) = tokens.split_first() else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    if args.len() == 1 {
+        let arg = args[0];
+        if arg == "--version"
+            || arg == "-V"
+            || (arg == "-v"
+                && matches!(program, "node" | "npm" | "pnpm" | "yarn" | "bun" | "deno"))
+        {
+            return VERSION_PROGRAMS.contains(&program);
+        }
+        if matches!(arg, "--help" | "-h") {
+            // `git --help` mở man/pager, có thể treo khi không có TTY.
+            return program != "git" && VERSION_PROGRAMS.contains(&program);
+        }
+    }
+    match program {
+        "command" => matches!(args, ["-v", name] if is_safe_tool_name(name)),
+        "which" | "type" => matches!(args, [name] if is_safe_tool_name(name)),
+        "pwd" | "whoami" | "id" => args.is_empty(),
+        "uname" => {
+            args.is_empty() || args.iter().all(|arg| matches!(*arg, "-a" | "-r" | "-m" | "-s"))
+        }
+        "go" => matches!(args, ["version"]),
+        "pkg" => matches!(
+            args,
+            ["list-installed"] | ["list_installed"] | ["list-all"] | ["list_all"]
+        ),
+        "apt" | "apt-get" => matches!(args, ["list", "--installed"]),
+        "dpkg" => matches!(args, ["-l"] | ["--list"]),
+        "rpm" => matches!(args, ["-qa"]),
+        "pacman" => matches!(args, ["-Q"]),
+        "apk" => matches!(args, ["info"]),
+        "pip" | "pip3" => matches!(args, ["list"]),
+        _ => false,
+    }
+}
+
+fn is_safe_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+'))
+}
+
 /// Phát hiện lệnh có khả năng ra mạng khi `[tools.bash].network = false`.
 /// Chỉ xét chương trình đầu mỗi đoạn lệnh (và `sh -c`/`bash -c`) để tránh
 /// chặn nhầm chữ "curl" trong `echo`.
@@ -2502,14 +2632,14 @@ fn run_command(
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let child_pid = child.id();
     let status = loop {
         match child.try_wait().map_err(|err| err.to_string())? {
             Some(status) => break Some(status),
             None if Instant::now() >= deadline => {
-                let pid = child.id();
                 let _ = child.kill();
                 #[cfg(unix)]
-                kill_process_group(pid);
+                kill_process_group(child_pid);
                 timed_out = true;
                 break child.wait().ok();
             }
@@ -2519,13 +2649,36 @@ fn run_command(
 
     let mut stdout_text = String::new();
     let mut stderr_text = String::new();
-    for (index, buffer) in rx.iter() {
-        let text = String::from_utf8_lossy(&buffer).into_owned();
-        if index == "out" {
-            stdout_text.push_str(&text);
-        } else {
-            stderr_text.push_str(&text);
+    // Sau khi tiến trình chính thoát, tiến trình nền (`cmd &`) có thể vẫn giữ
+    // pipe stdout/stderr. Không chờ EOF vô hạn: đọc tới khi pipe im lặng 500ms
+    // hoặc tối đa 5s, rồi kill process group còn sót.
+    let drain_deadline = Instant::now() + Duration::from_secs(5);
+    let mut background_children = false;
+    loop {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            background_children = true;
+            break;
         }
+        match rx.recv_timeout(remaining.min(Duration::from_millis(500))) {
+            Ok((index, buffer)) => {
+                let text = String::from_utf8_lossy(&buffer).into_owned();
+                if index == "out" {
+                    stdout_text.push_str(&text);
+                } else {
+                    stderr_text.push_str(&text);
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                background_children = true;
+                break;
+            }
+        }
+    }
+    if background_children {
+        #[cfg(unix)]
+        kill_process_group(child_pid);
     }
     Ok((
         stdout_text,
@@ -3332,10 +3485,106 @@ mod tests {
         assert!(network_command("echo curl wget").is_none());
         assert!(network_command("git status").is_none());
         assert!(network_command("npm run build").is_none());
+        assert!(network_command("pkg list_installed").is_none());
+        assert!(network_command("python3 --version").is_none());
         assert_eq!(
             network_command("npm install").as_deref(),
             Some("npm install")
         );
+    }
+
+    #[test]
+    fn safe_readonly_command_is_narrow() {
+        assert!(safe_readonly_command("python3 --version"));
+        assert!(safe_readonly_command("node -v"));
+        assert!(safe_readonly_command("pkg list_installed"));
+        assert!(safe_readonly_command("pkg list-installed"));
+        assert!(safe_readonly_command("command -v python3"));
+        assert!(safe_readonly_command("uname -a"));
+        assert!(!safe_readonly_command("python3 -c 'print(1)'"));
+        assert!(!safe_readonly_command("python3 --version; rm -rf /"));
+        assert!(!safe_readonly_command("pkg install curl"));
+        assert!(!safe_readonly_command("curl https://example.com"));
+        assert!(!safe_readonly_command("git --help"));
+        assert!(!safe_readonly_command("python3 --version 2>&1"));
+    }
+
+    #[test]
+    fn safe_readonly_commands_skip_approval() {
+        let mut tools = runtime("safe-approval");
+        tools.bash_network = true;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = Arc::clone(&calls);
+        tools.set_approval(
+            "suggest",
+            Some(Box::new(move |_, _| {
+                handler_calls.fetch_add(1, Ordering::Relaxed);
+                false
+            })),
+        );
+        let safe = tools.execute("bash", &args(&[("command", s("command -v sh"))]));
+        assert!(safe.ok, "{}", safe.output);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let listed = tools.execute("bash", &args(&[("command", s("pkg list_installed"))]));
+        assert!(
+            !listed.output.contains("cần phê duyệt"),
+            "{}",
+            listed.output
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let denied = tools.execute("bash", &args(&[("command", s("pkg install curl"))]));
+        assert!(!denied.ok, "{}", denied.output);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn bash_network_false_returns_actionable_error() {
+        let mut tools = runtime("network-off");
+        tools.bash_network = false;
+        let result = tools.execute(
+            "bash",
+            &args(&[("command", s("curl https://example.com"))]),
+        );
+        assert!(!result.ok, "{}", result.output);
+        assert!(result.output.contains("network = true"), "{}", result.output);
+    }
+
+    #[test]
+    fn bash_does_not_wait_for_background_child() {
+        let mut tools = runtime("bg-child");
+        let started = Instant::now();
+        let result = tools.execute(
+            "bash",
+            &args(&[
+                ("command", s("sleep 10 &")),
+                ("timeoutMs", Json::Num(1000.0)),
+            ]),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "treo {}s",
+            started.elapsed().as_secs_f64()
+        );
+        assert!(result.output.contains("[exit 0]"), "{}", result.output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_rejects_fifo_without_hanging() {
+        let mut tools = runtime("read-fifo");
+        let fifo = tools.root.join("pipe");
+        let created = Command::new("mkfifo").arg(&fifo).status();
+        if !matches!(created, Ok(status) if status.success()) {
+            return;
+        }
+        let started = Instant::now();
+        let result = tools.execute("read", &args(&[("path", s("pipe"))]));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "read bị treo trên FIFO"
+        );
+        assert!(!result.ok, "{}", result.output);
+        assert!(result.output.contains("file thường"), "{}", result.output);
     }
 
     #[cfg(unix)]

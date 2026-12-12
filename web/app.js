@@ -1146,17 +1146,17 @@ function openSSE() {
       }
       return;
     }
-    if (type === "approval.requested" && state.current && data.sessionID === state.current.id) {
+    if (type === "approval.requested" && data.sessionID) {
       const ok = window.confirm(
         "Cho ph\xE9p " + String(data.action || "tool") + "?\n\n" + String(data.detail || "")
       );
       api(
-        "/api/session/" + encodeURIComponent(state.current.id) + "/permission/" + encodeURIComponent(String(data.id || "")) + "/reply",
+        "/api/session/" + encodeURIComponent(data.sessionID) + "/permission/" + encodeURIComponent(String(data.id || "")) + "/reply",
         { method: "POST", body: { approved: ok } }
       ).catch((err) => toast("Tr\u1EA3 l\u1EDDi ph\xEA duy\u1EC7t l\u1ED7i: " + err.message, true));
       return;
     }
-    if (type === "form.requested" && state.current && data.sessionID === state.current.id) {
+    if (type === "form.requested" && data.sessionID) {
       const options = Array.isArray(data.options) ? data.options : [];
       const answer = window.prompt(
         String(data.question || "Nh\u1EADp c\xE2u tr\u1EA3 l\u1EDDi"),
@@ -1164,7 +1164,7 @@ function openSSE() {
       );
       if (answer !== null) {
         api(
-          "/api/session/" + encodeURIComponent(state.current.id) + "/form/" + encodeURIComponent(String(data.id || "")) + "/reply",
+          "/api/session/" + encodeURIComponent(data.sessionID) + "/form/" + encodeURIComponent(String(data.id || "")) + "/reply",
           { method: "POST", body: { answer } }
         ).catch(
           (err) => toast("G\u1EEDi c\xE2u tr\u1EA3 l\u1EDDi l\u1ED7i: " + err.message, true)

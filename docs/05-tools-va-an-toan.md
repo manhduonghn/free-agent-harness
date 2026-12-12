@@ -41,6 +41,9 @@
 }
 ```
 
+- Chỉ đọc **file thường**; FIFO/thiết bị/thư mục bị từ chối để tránh treo.
+- File > 2 MB bị từ chối; dùng `grep` hoặc `offset`/`limit`.
+
 ### 1.2 `write`
 
 ```jsonc
@@ -372,6 +375,12 @@ cho phép; muốn tắt hẳn thì đặt `enabled = false`.
 - `bash` nguy hiểm hơn `write`: một lệnh có thể ghi mọi thứ.
 - Mỗi lần leo thang quyền phải có approval rõ ràng, hiển thị **đúng lệnh/path**.
 - Timeout approval (mặc định 5 phút) → coi như deny.
+- Lệnh **chỉ đọc/kiểm tra phiên bản** được tự cho qua ở mọi mode (kể cả `plan`):
+  `python3 --version`, `pkg list-installed`, `command -v ...`, `uname -a`...
+  Chỉ khớp đúng chương trình + tham số; mọi `; & | $ > <` hoặc quote đều
+  quay lại luồng approval bình thường.
+- `[tools.bash].network` (config mẫu: `true`): đặt `false` để chặn cứng lệnh
+  mạng đã biết (`curl`, `wget`, `git clone`, `pkg install/update`...).
 
 ---
 
@@ -426,9 +435,16 @@ chạy trong container/namespace/user riêng (xem §5.3).
 - `max_processes`/`ulimit -u` nếu OS cho phép.
 - Không truyền stdin trừ khi có `input` rõ ràng.
 - Không kế thừa file descriptor của harness.
-- `[tools.bash].network = false` (mặc định): từ chối lệnh mạng đã biết
-  (`curl`, `wget`, `ssh`, `git clone/fetch/pull/push`, `npm install`, …).
-  Đây là lớp chặn tai nạn, không thay được network sandbox của OS.
+- `[tools.bash].network` (config mẫu: `true`): đặt `false` để từ chối lệnh
+  mạng đã biết (`curl`, `wget`, `ssh`, `git clone/fetch/pull/push`,
+  `npm install`, …). Đây là lớp chặn tai nạn, không thay được network sandbox
+  của OS. Lỗi trả về ghi rõ cách bật lại (`network = true`).
+- Lệnh con chạy với `PAGER=cat`, `GIT_PAGER=cat`, `GIT_TERMINAL_PROMPT=0`,
+  `GIT_EDITOR=true`, `DEBIAN_FRONTEND=noninteractive`, `PIP_NO_INPUT=1`
+  để không treo pager/credential/prompt khi không có TTY.
+- Sau khi process chính thoát, harness chỉ đọc thêm pipe tối đa ~5s (im lặng
+  500ms thì dừng) rồi kill process group; `cmd &` không làm tool treo mãi.
+- `read`/`edit` từ chối FIFO, thiết bị, thư mục — tránh block vô hạn.
 - `[sandbox].workspace` thu hẹp jail vào thư mục con; `[sandbox].follow_symlinks = false`
   (mặc định) từ chối mọi symlink trong đường dẫn.
 - `harness rollback --session <id>` khôi phục file từ checkpoint trước mỗi
@@ -540,12 +556,13 @@ Mọi tool call ghi:
 
 - [x] Path jail có test cho `..`, symlink, absolute path.
 - [x] `edit` bắt buộc read-before-edit + hash.
-- [x] `bash` kill process group khi timeout.
+- [x] `bash` kill process group khi timeout; không chờ pipe của tiến trình nền.
+- [x] `read`/`edit` chặn FIFO/thiết bị/thư mục để không treo.
 - [x] Output luôn bị cắt (giữ đầu + cuối).
 - [x] Secret scanner chạy trước provider + event log.
 - [x] Approval hiển thị đúng command/path, không bị model viết lại.
 - [x] Network: `fetch` tắt mặc định; `search` bật nhưng qua approval, endpoint cố định.
-- [x] `[tools.bash].network = false` chặn lệnh mạng đã biết trong bash.
+- [x] `[tools.bash].network` chặn/mở lệnh mạng đã biết; lỗi có hướng dẫn bật.
 - [x] `[sandbox].workspace` + `follow_symlinks` được thực thi, không chỉ ghi config.
 - [x] `[secrets].patterns` là regex tối giản thật; pattern hỏng được doctor báo.
 - [x] SSRF: chặn localhost/private/metadata, chỉ http/https, không follow redirect tự động.

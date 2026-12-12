@@ -71,7 +71,9 @@ enabled            = true
 timeout_ms         = 120000
 max_timeout_ms     = 600000
 max_output_bytes   = 32768
-network            = false
+# Cho phép lệnh mạng trong bash (curl/wget/git clone, pkg update...).
+# Approval vẫn hỏi ở mode suggest/auto-edit; đặt false nếu muốn chặn cứng.
+network            = true
 # Lệnh bị từ chối tuyệt đối (khớp sau khi chuẩn hoá khoảng trắng).
 deny = [
   "rm -rf /",
