@@ -270,3 +270,7 @@
   - Ở `full-auto`, lệnh `bash curl ...` vẫn sinh approval `action=network`,
     xác nhận không còn tự chạy lệnh mạng.
 - Kế hoạch release: bump `0.1.9`, tag `v0.1.9`, theo dõi CI + Release.
+- Đã phát hành: tag annotated `v0.1.9` trên `7c492cb`; CI + Release (main và
+  tag) success; stable `Free Agent Harness v0.1.9` và rolling pre-release
+  `7c492cb` đã publish. Asset Android tải lại, `sha256sum -c` OK
+  (`bc60d4fb...`), binary in `harness 0.1.9`, `doctor` mặc định `suggest`.

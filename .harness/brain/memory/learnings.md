@@ -230,3 +230,11 @@
   `/api/chat/approvals` bằng curl.
 - `pkill -f 'harness-host serve'` có thể khớp chính dòng lệnh shell đang chạy
   (exit 143); nên dừng server bằng PID đã lưu thay vì pkill theo pattern.
+- Trong môi trường này `release-assets.githubusercontent.com` (và
+  `ghproxy.net`) timeout; `gh release download`/`gh api ... -H Accept:
+  application/octet-stream` đều hỏng sau redirect. Cách tải được asset:
+  `curl -fsSL -o file "https://gh-proxy.com/<browser_download_url>"`.
+  Nhớ ghi output vào thư mục trong app data (vd. `$HOME/.opencode/tmp`),
+  vì ghi ra `/tmp` có thể lỗi "client returned ERROR on write".
+- Binary harness trên Android từ chối đường dẫn tương đối kiểu
+  `./harness-host`; luôn chạy bằng `"$PWD/harness-host"`.
