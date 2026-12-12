@@ -293,3 +293,5 @@
 - Kiểm chứng: 132 test pass (+7); chạy thật với Kilo gateway, `openssl version`
   lỗi 127 → output có gợi ý, model gọi `doctor`, báo `pkg install openssl` hoặc
   tải portable và hỏi trước khi cài.
+- Đã phát hành: tag `v0.1.10` trên `223b55b`; CI + Release success; asset Android
+  tải qua proxy, `sha256sum -c` OK, binary in `harness 0.1.10`.
