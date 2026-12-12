@@ -74,7 +74,7 @@ Dùng:
   --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
-  --version TAG     bản cụ thể, ví dụ v0.1.7
+  --version TAG     bản cụ thể, ví dụ v0.1.8
   -h, --help        trợ giúp
 
 Ví dụ trên Termux/Android:
