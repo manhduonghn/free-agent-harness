@@ -3126,8 +3126,41 @@ fn ensure_compat_bin() -> Option<PathBuf> {
     // (tên lệnh, đường dẫn thật). Chỉ những binary đã xác nhận hỏng dưới
     // LD_LIBRARY_PATH của prefix; binary Termux bình thường không cần shim.
     let mut targets: Vec<(&str, PathBuf)> = vec![("curl", PathBuf::from("/system/bin/curl"))];
+    // (tên lệnh, script). Dùng cho lệnh cần thêm biến môi trường hoặc gọi qua
+    // java thay vì wrapper oc-bin.
+    let mut scripts: Vec<(&str, String)> = Vec::new();
     if let Some(prefix) = std::env::var_os("PREFIX") {
-        targets.push(("pkg", PathBuf::from(prefix).join("bin").join("pkg")));
+        let prefix = PathBuf::from(prefix);
+        targets.push(("pkg", prefix.join("bin").join("pkg")));
+        let oc = prefix.join("libexec").join("oc-bin");
+        // aapt/aapt2 của oc-bin cần ANDROID_DATA, nếu không sẽ báo
+        // "ANDROID_DATA not set" và agent tưởng thiếu tool.
+        for name in ["aapt", "aapt2"] {
+            let real = oc.join(name);
+            if real.is_file() {
+                scripts.push((
+                    name,
+                    format!(
+                        "#!/system/bin/sh\n# harness: {name} cần ANDROID_DATA\nunset LD_LIBRARY_PATH\nexport ANDROID_DATA=\"${{ANDROID_DATA:-/data}}\"\nexec {} \"$@\"\n",
+                        real.display()
+                    ),
+                ));
+            }
+        }
+        // apksigner trong oc-bin là wrapper app, chạy script sẽ lỗi "bad ELF
+        // magic"; gọi thẳng jar bằng java thì kiểm tra chữ ký APK được.
+        let jar = prefix.join("share").join("java").join("apksigner.jar");
+        let java = oc.join("java");
+        if jar.is_file() && java.is_file() {
+            scripts.push((
+                "apksigner",
+                format!(
+                    "#!/system/bin/sh\n# harness: apksigner qua java\nunset LD_LIBRARY_PATH\nexec {} -jar {} \"$@\"\n",
+                    java.display(),
+                    jar.display()
+                ),
+            ));
+        }
     }
     for (name, real) in targets {
         if !real.is_file() {
@@ -3142,6 +3175,16 @@ fn ensure_compat_bin() -> Option<PathBuf> {
             real.display(),
             real.display()
         );
+        if fs::write(&shim, script).is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&shim, fs::Permissions::from_mode(0o755));
+        }
+    }
+    for (name, script) in scripts {
+        let shim = dir.join(name);
+        if shim.is_file() {
+            continue;
+        }
         if fs::write(&shim, script).is_ok() {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&shim, fs::Permissions::from_mode(0o755));
