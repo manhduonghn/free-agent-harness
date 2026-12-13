@@ -2812,10 +2812,10 @@ fn prepend_path(command: &mut Command, extra: Option<&Path>) {
 }
 
 /// Android: tiến trình harness kế thừa `LD_LIBRARY_PATH` của prefix (cần cho
-/// bash/git Termux), nhưng binary hệ thống như `/system/bin/curl` lại hỏng khi
-/// thấy biến đó. Shim nằm ngoài workspace (không bị commit vào repo người
-/// dùng) chạy binary hệ thống với môi trường sạch, nhờ vậy tool `bash` vẫn tải
-/// được file thật thay vì báo lỗi link khó hiểu.
+/// bash/git Termux), nhưng binary hệ thống như `/system/bin/curl` hay wrapper
+/// `pkg` của app lại hỏng khi thấy biến đó. Shim nằm ngoài workspace (không bị
+/// commit vào repo người dùng) chạy binary thật với môi trường sạch, nhờ vậy
+/// tool `bash` vẫn tải/cài được thay vì báo lỗi link khó hiểu.
 #[cfg(unix)]
 fn ensure_compat_bin() -> Option<PathBuf> {
     if !cfg!(target_os = "android") {
@@ -2824,14 +2824,28 @@ fn ensure_compat_bin() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     let dir = PathBuf::from(home).join(".local/share/free-harness/bin");
     fs::create_dir_all(&dir).ok()?;
-    let curl = dir.join("curl");
-    let system_curl = Path::new("/system/bin/curl");
-    if system_curl.is_file() && !curl.is_file() {
-        let script =
-            "#!/system/bin/sh\n# harness: /system/bin/curl hỏng khi kế thừa LD_LIBRARY_PATH\nunset LD_LIBRARY_PATH\nexec /system/bin/curl \"$@\"\n";
-        if fs::write(&curl, script).is_ok() {
+    // (tên lệnh, đường dẫn thật). Chỉ những binary đã xác nhận hỏng dưới
+    // LD_LIBRARY_PATH của prefix; binary Termux bình thường không cần shim.
+    let mut targets: Vec<(&str, PathBuf)> = vec![("curl", PathBuf::from("/system/bin/curl"))];
+    if let Some(prefix) = std::env::var_os("PREFIX") {
+        targets.push(("pkg", PathBuf::from(prefix).join("bin").join("pkg")));
+    }
+    for (name, real) in targets {
+        if !real.is_file() {
+            continue;
+        }
+        let shim = dir.join(name);
+        if shim.is_file() {
+            continue;
+        }
+        let script = format!(
+            "#!/system/bin/sh\n# harness: {} hỏng khi kế thừa LD_LIBRARY_PATH\nunset LD_LIBRARY_PATH\nexec {} \"$@\"\n",
+            real.display(),
+            real.display()
+        );
+        if fs::write(&shim, script).is_ok() {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&curl, fs::Permissions::from_mode(0o755));
+            let _ = fs::set_permissions(&shim, fs::Permissions::from_mode(0o755));
         }
     }
     Some(dir)
