@@ -49,6 +49,9 @@ pub struct Router<'a> {
     pub settings: &'a Settings,
     pub catalog: &'a Catalog,
     pub health: HealthStore,
+    /// Tổng thời gian tối đa được phép chờ khi mọi model free đang bị rate
+    /// limit/429. 0 = không chờ. Đọc từ `[agent].rate_limit_wait_s`.
+    pub rate_wait_s: u64,
     transport: Arc<dyn Transport>,
     clients: HashMap<String, Arc<dyn ChatClient>>,
 }
@@ -72,10 +75,16 @@ impl<'a> Router<'a> {
         if catalog.provider("openrouter").is_some() {
             health.configure_provider("openrouter", 20, "minute", 50);
         }
+        // Model free thường xuyên trả 429 theo cửa sổ ngắn. Chờ rồi thử lại
+        // rẻ hơn nhiều so với bỏ cả lượt (mất toàn bộ tiến độ đã làm).
+        let table = crate::config::load_harness_table();
+        let rate_wait_s =
+            crate::toml_lite::get_i64(&table, "agent.rate_limit_wait_s", 900).clamp(0, 7_200) as u64;
         Self {
             settings,
             catalog,
             health,
+            rate_wait_s,
             transport,
             clients: HashMap::new(),
         }
@@ -160,64 +169,94 @@ impl<'a> Router<'a> {
         stream: bool,
         on_delta: &mut dyn FnMut(DeltaKind, &str),
     ) -> Result<ChatOutcome, RouterError> {
-        let candidates = self.candidates();
-        if candidates.is_empty() {
-            return Err(RouterError::NoCandidate);
-        }
-        let mut errors = Vec::new();
-        for (provider, model) in candidates {
-            let Some(client) = self.client_for(&provider) else {
-                errors.push(format!("{provider}/{model}: thiếu API key"));
-                continue;
-            };
-            let wait_s = self.health.reserve(&provider);
-            if wait_s > 0.0 {
-                errors.push(format!(
-                    "{provider}/{model}: rate limit nội bộ, phải chờ {wait_s:.0}s"
-                ));
-                continue;
+        let mut waited_s = 0.0_f64;
+        loop {
+            let candidates = self.candidates();
+            if candidates.is_empty() {
+                return Err(RouterError::NoCandidate);
             }
-            let started = std::time::Instant::now();
-            let mut emitted = false;
-            let result = client.chat(&model, messages, tools, stream, &mut |kind, text| {
-                if !text.is_empty() {
-                    emitted = true;
-                }
-                on_delta(kind, text);
-            });
-            match result {
-                Ok(reply) => {
-                    let latency_s = started.elapsed().as_secs_f64();
-                    self.health.record_success(&provider, &model, latency_s);
-                    let _ = self.health.save();
-                    return Ok(ChatOutcome {
-                        provider,
-                        model,
-                        reply,
-                        latency_s,
-                    });
-                }
-                Err(error) => {
-                    // Không bao giờ fallback sau khi đã stream nội dung: người
-                    // dùng đã thấy chữ, thử provider khác sẽ lặp/đoạn.
-                    let retryable = error.retryable && !emitted;
-                    let cooldown = self.health.record_failure(
-                        &provider,
-                        &model,
-                        error.status.map(i64::from),
-                        retryable,
-                        error.retry_after_s,
-                        Some(error.message.as_str()),
-                    );
-                    let _ = self.health.save();
+            let mut errors = Vec::new();
+            // Cửa sổ rate limit ngắn nhất trong lượt này; dùng để quyết định
+            // có đáng chờ rồi thử lại hay không.
+            let mut min_wait = f64::INFINITY;
+            let mut retryable_any = false;
+            for (provider, model) in candidates {
+                let Some(client) = self.client_for(&provider) else {
+                    errors.push(format!("{provider}/{model}: thiếu API key"));
+                    continue;
+                };
+                let wait_s = self.health.reserve(&provider);
+                if wait_s > 0.0 {
                     errors.push(format!(
-                        "{provider}/{model}: {} (cooldown {cooldown:.0}s)",
-                        error.message
+                        "{provider}/{model}: rate limit nội bộ, phải chờ {wait_s:.0}s"
                     ));
+                    min_wait = min_wait.min(wait_s);
+                    retryable_any = true;
+                    continue;
+                }
+                let started = std::time::Instant::now();
+                let mut emitted = false;
+                let result = client.chat(&model, messages, tools, stream, &mut |kind, text| {
+                    if !text.is_empty() {
+                        emitted = true;
+                    }
+                    on_delta(kind, text);
+                });
+                match result {
+                    Ok(reply) => {
+                        let latency_s = started.elapsed().as_secs_f64();
+                        self.health.record_success(&provider, &model, latency_s);
+                        let _ = self.health.save();
+                        return Ok(ChatOutcome {
+                            provider,
+                            model,
+                            reply,
+                            latency_s,
+                        });
+                    }
+                    Err(error) => {
+                        // Không bao giờ fallback sau khi đã stream nội dung: người
+                        // dùng đã thấy chữ, thử provider khác sẽ lặp/đoạn.
+                        let retryable = error.retryable && !emitted;
+                        let cooldown = self.health.record_failure(
+                            &provider,
+                            &model,
+                            error.status.map(i64::from),
+                            retryable,
+                            error.retry_after_s,
+                            Some(error.message.as_str()),
+                        );
+                        let _ = self.health.save();
+                        errors.push(format!(
+                            "{provider}/{model}: {} (cooldown {cooldown:.0}s)",
+                            error.message
+                        ));
+                        if retryable {
+                            retryable_any = true;
+                            // 429/5xx: cooldown chính là thời gian đáng chờ.
+                            // Kẹp 1..120s mỗi vòng để còn phản ứng khi mạng đổi.
+                            min_wait = min_wait.min(cooldown.max(1.0).min(120.0));
+                        }
+                    }
                 }
             }
+            // Tất cả candidate đều thất bại. Nếu nguyên nhân là rate limit tạm
+            // thời và còn ngân sách chờ, ngủ rồi thử lại thay vì bỏ cả lượt.
+            if retryable_any && min_wait.is_finite() {
+                let budget = self.rate_wait_s as f64;
+                let sleep_s = min_wait.ceil().clamp(1.0, 120.0);
+                if budget > 0.0 && waited_s + sleep_s <= budget {
+                    let secs = sleep_s as u64;
+                    eprintln!(
+                        "[router] mọi model free đang bận/rate limit; chờ {secs}s rồi thử lại (đã chờ {waited_s:.0}s/{budget:.0}s)"
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                    waited_s += sleep_s;
+                    continue;
+                }
+            }
+            return Err(RouterError::AllFailed(errors));
         }
-        Err(RouterError::AllFailed(errors))
     }
 }
 
@@ -327,6 +366,74 @@ mod tests {
     }
 
     #[test]
+    fn waits_through_rate_limit_then_succeeds() {
+        let path = std::env::temp_dir().join("harness-router-429.json");
+        let _ = std::fs::remove_file(&path);
+        let settings = settings(path.to_str().unwrap());
+        let catalog = Catalog::builtin();
+        let health = HealthStore::new(Some(path.clone()));
+        let transport = Arc::new(FakeTransport::default());
+        // Lượt đầu: mọi candidate đều 429 kèm Retry-After 1s.
+        for _ in 0..6 {
+            transport.push_with_headers(
+                429,
+                &[("retry-after", "1")],
+                r#"{"error":{"message":"rate limited"}}"#,
+            );
+        }
+        // Sau khi chờ, model đầu tiên trả lời bình thường.
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#,
+        );
+        let mut router = Router::with_transport(
+            &settings,
+            &catalog,
+            health,
+            Arc::clone(&transport) as Arc<dyn Transport>,
+        );
+        router.rate_wait_s = 5;
+        let outcome = router
+            .chat(&[message("hi")], None, false, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(outcome.reply.text(), "ok");
+        assert!(
+            transport.requests.lock().unwrap().len() >= 7,
+            "phải thử lại sau khi chờ"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rate_limit_wait_is_bounded() {
+        let path = std::env::temp_dir().join("harness-router-429-bound.json");
+        let _ = std::fs::remove_file(&path);
+        let settings = settings(path.to_str().unwrap());
+        let catalog = Catalog::builtin();
+        let health = HealthStore::new(Some(path.clone()));
+        let transport = Arc::new(FakeTransport::default());
+        for _ in 0..6 {
+            transport.push_with_headers(
+                429,
+                &[("retry-after", "120")],
+                r#"{"error":{"message":"rate limited"}}"#,
+            );
+        }
+        let mut router = Router::with_transport(
+            &settings,
+            &catalog,
+            health,
+            transport as Arc<dyn Transport>,
+        );
+        router.rate_wait_s = 2;
+        let error = router
+            .chat(&[message("hi")], None, false, &mut |_, _| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("đều thất bại"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn all_failed_reports_each_candidate() {
         let path = std::env::temp_dir().join("harness-router-allfail.json");
         let _ = std::fs::remove_file(&path);
@@ -338,6 +445,8 @@ mod tests {
             transport.push(503, r#"{"error":{"message":"down"}}"#);
         }
         let mut router = Router::with_transport(&settings, &catalog, health, transport);
+        // Test này kiểm tra đường báo lỗi, không kiểm tra chờ rate limit.
+        router.rate_wait_s = 0;
         let error = router
             .chat(&[message("hi")], None, false, &mut |_, _| {})
             .unwrap_err();

@@ -1,17 +1,17 @@
 # Cấu hình hành vi harness.
 
 [agent]
-max_steps               = 40
-max_wall_time_s         = 1800
-max_requests_per_turn   = 60
-max_tokens_per_turn     = 500000
+max_steps               = 500
+max_wall_time_s         = 28800
+max_requests_per_turn   = 800
+max_tokens_per_turn     = 20000000
 max_parallel_tools      = 1        # ghi file tuần tự để tránh xung đột
 stream                  = true     # in token khi model sinh; tắt bằng --no-stream
 
 [context]
 compact_at              = 0.75     # 65–75% ngân sách input thì nén lịch sử
 keep_recent_messages    = 8
-max_tool_output_bytes   = 32768
+max_tool_output_bytes   = 65536
 estimate_chars_per_token = 3.5
 safety_margin           = 0.05
 
@@ -27,10 +27,10 @@ enabled              = true
 auto_run_tests       = true       # full-auto: tự chạy test sau khi sửa, trước khi kết thúc
 require_diff_review  = true       # phải đọc git diff (hoặc file đã sửa) trước khi kết luận
 max_repair_rounds    = 2          # số lần nhắc model kiểm chứng/sửa trước khi báo chưa xác nhận
-repeat_tool_warn     = 3          # cùng tool + cùng tham số lặp 3 lần → nhắc
-repeat_tool_stop     = 5          # lặp 5 lần → dừng lượt
-no_progress_warn     = 3          # 3 bước không tiến triển → nhắc
-no_progress_stop     = 5          # 5 bước không tiến triển → dừng lượt
+repeat_tool_warn     = 8          # cùng tool + cùng tham số lặp 8 lần → nhắc
+repeat_tool_stop     = 15         # lặp 15 lần → dừng lượt (đủ chỗ poll CI dài)
+no_progress_warn     = 5          # 5 bước không tiến triển → nhắc
+no_progress_stop     = 12         # 12 bước không tiến triển → dừng lượt
 auto_test_timeout_ms = 300000
 
 [permissions]
@@ -70,9 +70,9 @@ timeout_ms       = 20000
 
 [tools.bash]
 enabled            = true
-timeout_ms         = 120000
-max_timeout_ms     = 600000
-max_output_bytes   = 32768
+timeout_ms         = 300000
+max_timeout_ms     = 1800000
+max_output_bytes   = 65536
 # Cho phép lệnh mạng trong bash (curl/wget/git clone, pkg update...).
 # Approval vẫn hỏi ở mode suggest/auto-edit; đặt false nếu muốn chặn cứng.
 network            = true
@@ -96,8 +96,8 @@ max_depth        = 1
 max_steps        = 15
 
 [tools.fetch]
-enabled          = false
-max_bytes        = 32768
+enabled          = true
+max_bytes        = 120000
 allow_private    = false          # chặn SSRF vào localhost/metadata
 timeout_ms       = 20000
 

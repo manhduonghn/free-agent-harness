@@ -2791,18 +2791,60 @@ fn run_shell(
 /// Thêm thư mục binary portable vào đầu PATH để model tự tải tool rồi dùng
 /// được ngay bằng tên lệnh (không cần đường dẫn tuyệt đối).
 fn prepend_path(command: &mut Command, extra: Option<&Path>) {
-    let Some(dir) = extra else {
-        return;
-    };
-    if !dir.is_dir() {
+    let mut prefixes: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = compat_bin() {
+        prefixes.push(dir.to_path_buf());
+    }
+    if let Some(dir) = extra {
+        if dir.is_dir() {
+            prefixes.push(dir.to_path_buf());
+        }
+    }
+    if prefixes.is_empty() {
         return;
     }
     let old = std::env::var_os("PATH").unwrap_or_default();
-    let mut paths = vec![dir.to_path_buf()];
+    let mut paths = prefixes;
     paths.extend(std::env::split_paths(&old));
     if let Ok(joined) = std::env::join_paths(paths) {
         command.env("PATH", joined);
     }
+}
+
+/// Android: tiến trình harness kế thừa `LD_LIBRARY_PATH` của prefix (cần cho
+/// bash/git Termux), nhưng binary hệ thống như `/system/bin/curl` lại hỏng khi
+/// thấy biến đó. Shim nằm ngoài workspace (không bị commit vào repo người
+/// dùng) chạy binary hệ thống với môi trường sạch, nhờ vậy tool `bash` vẫn tải
+/// được file thật thay vì báo lỗi link khó hiểu.
+#[cfg(unix)]
+fn ensure_compat_bin() -> Option<PathBuf> {
+    if !cfg!(target_os = "android") {
+        return None;
+    }
+    let home = std::env::var_os("HOME")?;
+    let dir = PathBuf::from(home).join(".local/share/free-harness/bin");
+    fs::create_dir_all(&dir).ok()?;
+    let curl = dir.join("curl");
+    let system_curl = Path::new("/system/bin/curl");
+    if system_curl.is_file() && !curl.is_file() {
+        let script =
+            "#!/system/bin/sh\n# harness: /system/bin/curl hỏng khi kế thừa LD_LIBRARY_PATH\nunset LD_LIBRARY_PATH\nexec /system/bin/curl \"$@\"\n";
+        if fs::write(&curl, script).is_ok() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&curl, fs::Permissions::from_mode(0o755));
+        }
+    }
+    Some(dir)
+}
+
+#[cfg(not(unix))]
+fn ensure_compat_bin() -> Option<PathBuf> {
+    None
+}
+
+fn compat_bin() -> Option<&'static Path> {
+    static CACHE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(ensure_compat_bin).as_deref()
 }
 
 fn run_program(
