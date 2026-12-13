@@ -263,7 +263,7 @@ impl<'a> Router<'a> {
                 if budget > 0.0 && waited_s + sleep_s <= budget {
                     let secs = sleep_s as u64;
                     eprintln!(
-                        "[router] mọi model free đang bận/rate limit; chờ {secs}s rồi thử lại (đã chờ {waited_s:.0}s/{budget:.0}s)"
+                        "[router] lỗi mạng tạm thời hoặc rate limit; chờ {secs}s rồi thử lại (đã chờ {waited_s:.0}s/{budget:.0}s)"
                     );
                     std::thread::sleep(std::time::Duration::from_secs(secs));
                     waited_s += sleep_s;
@@ -294,6 +294,16 @@ const TRANSPORT_RETRY_WAIT_S: f64 = 5.0;
 /// refused"/"no route" là lỗi cấu hình/không thể hồi phục trong vài giây.
 fn is_transient_transport(message: &str) -> bool {
     let text = message.to_ascii_lowercase();
+    // Lỗi cấu hình/không thể hồi phục trong vài giây: không chờ.
+    const FATAL: &[&str] = &[
+        "connection refused",
+        "từ chối kết nối",
+        "no route to host",
+        "network is unreachable",
+    ];
+    if FATAL.iter().any(|needle| text.contains(needle)) {
+        return false;
+    }
     const NEEDLES: &[&str] = &[
         "could not resolve",
         "cannot resolve",
@@ -595,6 +605,9 @@ mod tests {
         assert!(is_transient_transport("curl: ghi body cho curl lỗi: Broken pipe"));
         assert!(is_transient_transport("TLS handshake timeout"));
         assert!(!is_transient_transport("Connection refused"));
+        assert!(!is_transient_transport(
+            "curl: kết nối đóng trước khi có response: Connection refused"
+        ));
         assert!(!is_transient_transport("No route to host"));
     }
 }
