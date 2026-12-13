@@ -5,6 +5,9 @@ max_steps               = 500
 max_wall_time_s         = 28800
 max_requests_per_turn   = 800
 max_tokens_per_turn     = 20000000
+# Khi mọi model free đang bị 429/quota, được chờ tối đa (giây) rồi thử lại
+# thay vì bỏ cả lượt. 7200 đủ vượt cửa sổ quota 1 giờ.
+rate_limit_wait_s       = 7200
 max_parallel_tools      = 1        # ghi file tuần tự để tránh xung đột
 stream                  = true     # in token khi model sinh; tắt bằng --no-stream
 

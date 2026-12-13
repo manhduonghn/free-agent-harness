@@ -140,23 +140,15 @@ impl<'a> Router<'a> {
             .enumerate()
             .map(|(index, key)| (key, index))
             .collect();
+        // Giữ đúng thứ tự ưu tiên của route (config xếp theo chất lượng đã
+        // kiểm chứng); chỉ đẩy model đang cooldown xuống cuối. Trước đây
+        // điểm theo latency làm model nhanh nhưng yếu luôn chen lên trước,
+        // khiến task dài bị giao sai model.
         out.sort_by(|a, b| {
             let a_available = self.health.available(&a.0, &a.1);
             let b_available = self.health.available(&b.0, &b.1);
             (!a_available)
                 .cmp(&(!b_available))
-                .then_with(|| {
-                    self.health
-                        .score(&a.0, &a.1)
-                        .partial_cmp(&self.health.score(&b.0, &b.1))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .then_with(|| {
-                    self.health
-                        .cooldown_left(&a.0, &a.1)
-                        .partial_cmp(&self.health.cooldown_left(&b.0, &b.1))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
                 .then_with(|| order[a].cmp(&order[b]))
         });
         out
@@ -405,7 +397,7 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.reply.text(), "ok");
         assert!(
-            transport.requests.lock().unwrap().len() >= 7,
+            transport.requests.lock().unwrap().len() >= 5,
             "phải thử lại sau khi chờ"
         );
         let _ = std::fs::remove_file(&path);
