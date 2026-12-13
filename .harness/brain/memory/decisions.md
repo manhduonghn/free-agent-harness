@@ -369,3 +369,22 @@
   `scripts/test-install-parse.sh` với 4 fixture (đẹp/nén/draft/thiếu asset) và
   chạy trong CI. Không cắt lại tag v0.1.12 vì one-liner luôn tải install.sh từ
   `main`; asset binary của tag không đổi.
+
+## 2026-12-13 — Test server sống: tool kẹt "running" vì ghi nhầm index
+
+- Vấn đề: chạy harness 0.1.12 thật trong app, gửi prompt bắt buộc dùng `bash`;
+  lượt `succeeded`, log có `tool.result` khớp id, nhưng lịch sử UI vẫn hiện tool
+  `status = "running"`, content rỗng → đúng triệu chứng "tool treo mãi".
+- Căn nguyên: `session::events_to_messages` lưu `tool_parts[call_id] = parts.len()`
+  (vị trí part trong message assistant) nhưng khi gặp `tool.result` lại dùng giá
+  trị đó làm **chỉ số message trong `out`**. Khi có user message đứng trước, nó
+  ghi vào message user (không có `content`) rồi `continue` → tool không bao giờ
+  được cập nhật. Test cũ chỉ có assistant message nên index trùng (0 == 0) và
+  pass nhầm.
+- Quyết định: gom `call_ids`, sau khi `out.push` mới gán `tool_parts[call_id] =
+  index` của message assistant. Test lại với user message phía trước, 2 tool
+  call trong 1 message, và 1 tool lỗi; kiểm tra cả `completed`, `error`, output.
+- Bump `0.1.13`; phát hành lại để người dùng cài bản có fix.
+- Bài học: test chỉ có một message có thể che lỗi off-by-index; luôn dựng fixture
+  giống luồng thật (user → assistant → tool.result) và assert cả message không
+  liên quan không bị sửa.

@@ -279,3 +279,9 @@
   nén trong khi `curl` trả JSON đẹp. Cùng một payload, hai định dạng — awk chỉ
   đúng với một định dạng là bug tiềm ẩn. Chuẩn hóa bằng `tr ',' '\n'` trước khi
   phân tích, và test cả hai định dạng.
+- Kiểm tra trên server sống là bắt buộc: version/config/SSE đều đúng mà lịch sử
+  tool vẫn kẹt `running`. Phải đối chiếu `events.jsonl` (`tool.result` có id khớp)
+  với `ui_messages` trả về. Lỗi nằm ở ánh xạ id → index message, không phải tool
+  chạy thật.
+- Fixture test một message có thể pass nhầm khi index trùng; thêm user message
+  phía trước để lộ lỗi off-by-index.

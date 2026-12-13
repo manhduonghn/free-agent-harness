@@ -339,6 +339,11 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
             "assistant.message" => {
                 let message = data.get("message").unwrap_or(&Json::Null);
                 let mut parts = Vec::new();
+                // Phải ghi nhớ chỉ số của *message assistant* chứa tool call, vì
+                // `tool.result` đến sau cần sửa đúng message đó. Trước đây lưu
+                // `parts.len()` (vị trí part) nên khi có user message phía trước,
+                // kết quả ghi nhầm vào message user → tool kẹt "running" mãi.
+                let mut call_ids: Vec<String> = Vec::new();
                 if let Some(reasoning) = message.get("reasoning").and_then(Json::as_str) {
                     if !reasoning.trim().is_empty() {
                         parts.push(object(vec![
@@ -388,7 +393,7 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                                 ]),
                             ),
                         ]);
-                        tool_parts.insert(call_id, parts.len());
+                        call_ids.push(call_id.clone());
                         parts.push(part);
                     }
                 }
@@ -399,6 +404,9 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                     ("time", object(vec![("created", Json::Num(ts as f64))])),
                     ("content", Json::Arr(parts)),
                 ]));
+                for call_id in call_ids {
+                    tool_parts.insert(call_id, index);
+                }
                 last_assistant = Some(index);
             }
             "tool.result" => {
@@ -807,10 +815,36 @@ mod tests {
 
     #[test]
     fn ui_messages_merge_tool_result() {
-        let events = vec![
+        let user = |seq: u64, text: &str| {
             object(vec![
-                ("seq", Json::Num(1.0)),
-                ("ts", Json::Str(iso_from_seconds(0))),
+                ("seq", Json::Num(seq as f64)),
+                ("ts", Json::Str(iso_from_seconds(seq as i64))),
+                ("type", Json::Str("user.message".into())),
+                (
+                    "data",
+                    object(vec![("text", Json::Str(text.to_string()))]),
+                ),
+            ])
+        };
+        let assistant_call = |seq: u64, ids: &[&str]| {
+            let calls = ids
+                .iter()
+                .map(|id| {
+                    object(vec![
+                        ("id", Json::Str((*id).to_string())),
+                        (
+                            "function",
+                            object(vec![
+                                ("name", Json::Str("bash".into())),
+                                ("arguments", Json::Str("{}".into())),
+                            ]),
+                        ),
+                    ])
+                })
+                .collect();
+            object(vec![
+                ("seq", Json::Num(seq as f64)),
+                ("ts", Json::Str(iso_from_seconds(seq as i64))),
                 ("type", Json::Str("assistant.message".into())),
                 (
                     "data",
@@ -819,53 +853,74 @@ mod tests {
                         object(vec![
                             ("role", Json::Str("assistant".into())),
                             ("content", Json::Null),
-                            (
-                                "tool_calls",
-                                Json::Arr(vec![object(vec![
-                                    ("id", Json::Str("c1".into())),
-                                    (
-                                        "function",
-                                        object(vec![
-                                            ("name", Json::Str("ls".into())),
-                                            ("arguments", Json::Str("{}".into())),
-                                        ]),
-                                    ),
-                                ])]),
-                            ),
+                            ("tool_calls", Json::Arr(calls)),
                         ]),
                     )]),
                 ),
-            ]),
+            ])
+        };
+        let result = |seq: u64, id: &str, ok: bool, output: &str| {
             object(vec![
-                ("seq", Json::Num(2.0)),
-                ("ts", Json::Str(iso_from_seconds(1))),
+                ("seq", Json::Num(seq as f64)),
+                ("ts", Json::Str(iso_from_seconds(seq as i64))),
                 ("type", Json::Str("tool.result".into())),
                 (
                     "data",
                     object(vec![
-                        ("id", Json::Str("c1".into())),
-                        ("ok", Json::Bool(true)),
-                        ("output", Json::Str("a.txt".into())),
+                        ("id", Json::Str(id.to_string())),
+                        ("ok", Json::Bool(ok)),
+                        ("output", Json::Str(output.to_string())),
                     ]),
                 ),
-            ]),
+            ])
+        };
+        // Có user message trước assistant: chỉ số message và vị trí part khác
+        // nhau — đây chính là trường hợp làm tool kẹt "running" trước bản sửa.
+        let events = vec![
+            user(1, "chạy ls"),
+            assistant_call(2, &["c1", "c2"]),
+            result(3, "c1", true, "a.txt"),
+            result(4, "c2", true, "/repo"),
+            user(5, "tiếp"),
+            assistant_call(6, &["c3"]),
+            result(7, "c3", false, "boom"),
         ];
         let rows = events_to_messages(&events);
-        assert_eq!(rows.len(), 1);
-        let part = rows[0]
+        assert_eq!(rows.len(), 4);
+        // Message user không bị ghi đè thành content/state của tool.
+        assert_eq!(rows[0].get("type").and_then(Json::as_str), Some("user"));
+        assert!(rows[0].get("content").is_none());
+        let parts = rows[1].get("content").and_then(Json::as_arr).unwrap();
+        assert_eq!(parts.len(), 2);
+        for (part, want) in parts.iter().zip(["a.txt", "/repo"]) {
+            let state = part.get("state").unwrap();
+            assert_eq!(
+                state.get("status").and_then(Json::as_str),
+                Some("completed")
+            );
+            let output = state
+                .get("content")
+                .and_then(Json::as_arr)
+                .and_then(|content| content.first())
+                .and_then(|block| block.get("text"))
+                .and_then(Json::as_str);
+            assert_eq!(output, Some(want));
+        }
+        // Tool lỗi cũng phải rời trạng thái running.
+        let part = rows[3]
             .get("content")
             .and_then(Json::as_arr)
             .and_then(|parts| parts.first())
             .unwrap();
         let state = part.get("state").unwrap();
-        assert_eq!(state.get("status").and_then(Json::as_str), Some("completed"));
-        let output = state
-            .get("content")
-            .and_then(Json::as_arr)
-            .and_then(|content| content.first())
-            .and_then(|block| block.get("text"))
-            .and_then(Json::as_str);
-        assert_eq!(output, Some("a.txt"));
+        assert_eq!(state.get("status").and_then(Json::as_str), Some("error"));
+        assert_eq!(
+            state
+                .get("error")
+                .and_then(|err| err.get("message"))
+                .and_then(Json::as_str),
+            Some("boom")
+        );
     }
 
     #[test]
