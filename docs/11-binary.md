@@ -10,8 +10,11 @@ Script sẽ:
 
 1. Nhận diện libc (bionic/glibc/musl) và kiến trúc: Android arm64, Linux
    x86_64 hoặc Linux arm64 (glibc, ví dụ Ubuntu/proot trên Android).
-2. Tải binary mới nhất từ GitHub Releases và đối chiếu SHA256.
-3. Cài `harness` vào `$PREFIX/bin` (Termux), `/usr/local/bin` hoặc `~/.local/bin`.
+2. Tải binary mới nhất từ GitHub Releases (kể cả rolling pre-release của
+   `main`) và đối chiếu SHA256.
+3. Cài `harness` vào `$PREFIX/bin` (Termux), `/usr/local/bin` hoặc `~/.local/bin`,
+   đồng thời cài `config/harness.toml` + `config/providers.toml` mặc định vào
+   `~/.config/free-harness/` nếu máy chưa có (không đè cấu hình người dùng).
 4. Mở server tại thư mục hiện tại và in **link kèm mật khẩu**.
 
 Chỉ cài, không chạy:
@@ -25,10 +28,12 @@ Tùy chọn:
 ```bash
 # workspace khác
 ... | bash -s -- --workspace /duong/dan/repo
-# cài pre-release mới nhất của main
+# chỉ lấy bản stable mới nhất (bỏ qua pre-release của main)
+... | bash -s -- --stable
+# cài pre-release mới nhất của main (mặc định cũng đã chọn bản mới nhất)
 ... | bash -s -- --version pre-release
-# cài bản stable cụ thể
-... | bash -s -- --version v0.1.11
+# ghim bản stable cụ thể
+... | bash -s -- --version v0.1.12
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 # cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)
