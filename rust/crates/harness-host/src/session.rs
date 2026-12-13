@@ -13,12 +13,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
 
+/// Gộp các chunk stream liên tiếp cùng loại thành một event `assistant.delta`
+/// khi ghi log, để model free (reasoning dài) không sinh hàng nghìn event/lượt.
+/// SSE vẫn phát từng chunk ngay; chỉ file `events.jsonl` được gộp.
+const DELTA_COALESCE_BYTES: usize = 4096;
+
+struct PendingDelta {
+    kind: String,
+    text: String,
+}
+
 pub struct Session {
     pub directory: PathBuf,
     pub id: String,
     pub workdir: PathBuf,
     pub created: String,
     append_lock: Mutex<()>,
+    delta_buf: Mutex<Option<PendingDelta>>,
 }
 
 impl Session {
@@ -71,6 +82,7 @@ impl Session {
             workdir: workdir.to_path_buf(),
             created,
             append_lock: Mutex::new(()),
+            delta_buf: Mutex::new(None),
         };
         session.append(
             "session.created",
@@ -112,6 +124,7 @@ impl Session {
             workdir,
             created,
             append_lock: Mutex::new(()),
+            delta_buf: Mutex::new(None),
         })
     }
 
@@ -134,8 +147,64 @@ impl Session {
             .collect()
     }
 
+    /// Ghi một event bất kỳ (đã flush delta đang gộp trước đó để giữ thứ tự).
     pub fn append(&self, kind: &str, data: Json) -> Result<Json, String> {
         let _guard = self.append_lock.lock().unwrap_or_else(|err| err.into_inner());
+        self.flush_deltas_locked()?;
+        self.write_event(kind, data)
+    }
+
+    /// Ghi một chunk stream. Chunk liên tiếp cùng `kind` được gộp tới
+    /// [`DELTA_COALESCE_BYTES`] rồi mới ghi thành một event.
+    pub fn append_delta(&self, kind: &str, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.append_lock.lock().unwrap_or_else(|err| err.into_inner());
+        {
+            let mut slot = self
+                .delta_buf
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if let Some(pending) = slot.as_mut() {
+                if pending.kind == kind && pending.text.len() < DELTA_COALESCE_BYTES {
+                    pending.text.push_str(text);
+                    return Ok(());
+                }
+            }
+        }
+        self.flush_deltas_locked()?;
+        *self
+            .delta_buf
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(PendingDelta {
+            kind: kind.to_string(),
+            text: text.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Ghi nốt delta đang gộp (dùng khi kết thúc lượt mà không có event nào
+    /// khác được append sau đó).
+    fn flush_deltas_locked(&self) -> Result<(), String> {
+        let pending = self
+            .delta_buf
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(pending) = pending {
+            self.write_event(
+                "assistant.delta",
+                object(vec![
+                    ("kind", Json::Str(pending.kind)),
+                    ("text", Json::Str(pending.text)),
+                ]),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_event(&self, kind: &str, data: Json) -> Result<Json, String> {
         let seq = self
             .events()
             .last()
@@ -822,7 +891,88 @@ mod tests {
     }
 
     #[test]
-    fn ui_messages_merge_tool_result() {
+    fn delta_events_are_coalesced_and_ordered() {
+        let home = temp_home("delta");
+        let workdir = home.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        let session = Session::create(&home, &workdir, None).unwrap();
+        for i in 0..200 {
+            session
+                .append_delta("reasoning", &format!("chunk{i} "))
+                .unwrap();
+        }
+        session.append_delta("content", "đáp án").unwrap();
+        session
+            .append(
+                "assistant.message",
+                object(vec![(
+                    "message",
+                    object(vec![
+                        ("role", Json::Str("assistant".into())),
+                        ("content", Json::Str("đáp án".into())),
+                    ]),
+                )]),
+            )
+            .unwrap();
+
+        let events = session.events();
+        let deltas: Vec<&Json> = events
+            .iter()
+            .filter(|event| event.get("type").and_then(Json::as_str) == Some("assistant.delta"))
+            .collect();
+        // 200 chunk reasoning gộp thành 1 event, content thành 1 event.
+        assert_eq!(deltas.len(), 2);
+        let reasoning = deltas[0].get("data").unwrap();
+        assert_eq!(reasoning.get("kind").and_then(Json::as_str), Some("reasoning"));
+        let text = reasoning.get("text").and_then(Json::as_str).unwrap();
+        assert!(text.contains("chunk0 "));
+        assert!(text.contains("chunk199 "));
+        assert_eq!(deltas[1].get("data").and_then(|data| data.get("kind")).and_then(Json::as_str), Some("content"));
+        // Delta phải nằm trước assistant.message trong log.
+        let delta_seq = deltas[1].get("seq").and_then(Json::as_u64).unwrap();
+        let message_seq = events.last().unwrap().get("seq").and_then(Json::as_u64).unwrap();
+        assert!(delta_seq < message_seq);
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn delta_buffer_flushes_at_size_limit() {
+        let home = temp_home("delta-limit");
+        let workdir = home.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        let session = Session::create(&home, &workdir, None).unwrap();
+        let big = "x".repeat(DELTA_COALESCE_BYTES + 10);
+        session.append_delta("reasoning", &big).unwrap();
+        session.append_delta("reasoning", "tail").unwrap();
+        session.append("turn.done", object(vec![])).unwrap();
+
+        let deltas: Vec<Json> = session
+            .events()
+            .into_iter()
+            .filter(|event| event.get("type").and_then(Json::as_str) == Some("assistant.delta"))
+            .collect();
+        assert_eq!(deltas.len(), 2);
+        assert_eq!(
+            deltas[0]
+                .get("data")
+                .and_then(|data| data.get("text"))
+                .and_then(Json::as_str)
+                .map(str::len),
+            Some(DELTA_COALESCE_BYTES + 10)
+        );
+        assert_eq!(
+            deltas[1]
+                .get("data")
+                .and_then(|data| data.get("text"))
+                .and_then(Json::as_str),
+            Some("tail")
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+
         let user = |seq: u64, text: &str| {
             object(vec![
                 ("seq", Json::Num(seq as f64)),

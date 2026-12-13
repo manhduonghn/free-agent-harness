@@ -93,6 +93,9 @@ Mỗi dòng là `data: <json>`; server gửi `: ping` mỗi 15 giây.
 
 - `assistant.delta` chỉ phát khi provider hỗ trợ stream; client nên nối text
   theo `sessionID` + `kind`.
+- SSE phát từng chunk, nhưng `events.jsonl` gộp các chunk liên tiếp cùng `kind`
+  thành event ~4 KB (`Session::append_delta`) để reasoning dài không làm phình
+  log; thứ tự với event khác vẫn được giữ vì delta luôn được flush trước.
 - `approval.requested` chặn tool cho tới khi client trả lời hoặc timeout 10 phút.
 - Khi phiên bị interrupt, mọi approval/form đang chờ tự động bị huỷ.
 

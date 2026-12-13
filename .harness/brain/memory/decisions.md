@@ -456,3 +456,14 @@
     (`Intent.ACTION_SEND` + link), đã commit `c9c44b8` trong repo app (chưa
     build vì không có JDK/Gradle).
 
+
+## 2026-12-13 — Ưu tiên tuyệt đối: hoàn thiện harness, app chỉ là bài test
+- Bối cảnh: nhiều lượt gần đây dành thời gian cho app KKPhim (thêm màn hình,
+  nút Chia sẻ, commit app) dễ làm lệch mục tiêu.
+- Lựa chọn: mọi việc trên `kkphim-android` chỉ được coi là **test tình huống**
+  cho harness. Chỉ sửa app khi cần tạo tình huống mới (file lớn, untracked,
+  nhiều bước, lỗi build...). Thời gian còn lại dồn vào `free-agent-harness`:
+  verify, event/projection, fallback model, UI, test e2e.
+- Lý do: giá trị nằm ở harness dùng lại được, không ở app mẫu.
+- Hệ quả: khi báo cáo phải nêu rõ "harness đã sửa gì" và "app chỉ là bằng chứng";
+  không mở rộng app ngoài nhu cầu kiểm thử.

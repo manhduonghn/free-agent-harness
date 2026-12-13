@@ -551,13 +551,7 @@ pub fn run_session_with_content(
                         DeltaKind::Content => "content",
                         DeltaKind::Reasoning => "reasoning",
                     };
-                    let _ = session.append(
-                        "assistant.delta",
-                        session::object(vec![
-                            ("kind", Json::Str(kind_name.to_string())),
-                            ("text", Json::Str(chunk.to_string())),
-                        ]),
-                    );
+                    let _ = session.append_delta(kind_name, chunk);
                 }
                 on_delta(kind, chunk);
             },
