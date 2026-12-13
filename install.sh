@@ -333,14 +333,22 @@ newest_release_tag() {
     local body=""
     body="$(fetch_stdout "https://api.github.com/repos/$REPO/releases?per_page=30" 2>/dev/null || true)"
     [ -n "$body" ] || return 1
-    printf '%s\n' "$body" | awk -v want="\"harness-host-$asset.tar.gz\"" '
+    # GitHub trả JSON xuống dòng đẹp, nhưng proxy/gh có thể trả JSON nén một
+    # dòng. Tách theo dấu phẩy để mỗi trường nằm một dòng, rồi ghép tag_name
+    # với asset gần nhất; bỏ qua draft. Không `exit` sớm để tránh SIGPIPE.
+    printf '%s\n' "$body" | tr ',' '\n' | awk -v want="harness-host-$asset.tar.gz" '
         /"tag_name"[[:space:]]*:/ {
             line=$0
             sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line)
             sub(/".*/, "", line)
             tag=line
+            draft=0
         }
-        index($0, want) > 0 && tag != "" { print tag; exit }
+        /"draft"[[:space:]]*:[[:space:]]*true/ { draft=1 }
+        index($0, want) > 0 && tag != "" && draft == 0 && !found {
+            print tag
+            found=1
+        }
     '
 }
 
@@ -357,7 +365,7 @@ stable_release_tag() {
     if [ -z "$tag" ]; then
         local body=""
         body="$(fetch_stdout "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null || true)"
-        tag="$(printf '%s\n' "$body" \
+        tag="$(printf '%s\n' "$body" | tr ',' '\n' \
             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
             | head -n 1)"
     fi

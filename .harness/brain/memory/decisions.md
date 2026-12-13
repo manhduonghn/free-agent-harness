@@ -358,3 +358,14 @@
   `explicit_env_config_path_is_honoured`; CI sẽ chạy `cargo test --workspace`.
 - Đánh đổi: mặc định cài pre-release (main) có thể mới hơn stable; ai cần ổn định
   dùng `--stable` hoặc ghim `--version`.
+
+## 2026-12-13 — Parser release phải chịu được JSON nén
+
+- Phát hiện khi đối chiếu với API thật: awk cũ giả định JSON xuống dòng đẹp; với
+  JSON nén (một dòng) nó lấy `tag_name` cuối cùng → chọn nhầm `v0.1.1`. `curl`
+  tới api.github.com hiện trả JSON đẹp nên lỗi ẩn, nhưng `gh api`/proxy có thể nén.
+- Quyết định: `newest_release_tag` tách trường bằng `tr ',' '\n'` trước khi awk,
+  bỏ qua `draft`, không `exit` sớm (tránh SIGPIPE từ `tr`). Thêm
+  `scripts/test-install-parse.sh` với 4 fixture (đẹp/nén/draft/thiếu asset) và
+  chạy trong CI. Không cắt lại tag v0.1.12 vì one-liner luôn tải install.sh từ
+  `main`; asset binary của tag không đổi.

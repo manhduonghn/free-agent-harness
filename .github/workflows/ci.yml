@@ -45,6 +45,9 @@ jobs:
         run: |
           bash -n install.sh
           bash -n scripts/install-deps.sh
+          bash -n scripts/test-install-parse.sh
+      - name: Installer release parser
+        run: bash scripts/test-install-parse.sh
       - name: Dependency installer plan (dry-run)
         run: |
           bash scripts/install-deps.sh --dry-run

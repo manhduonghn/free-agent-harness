@@ -275,3 +275,7 @@
 - Test đọc/ghi biến môi trường toàn cục (`HARNESS_CONFIG`) có thể race với test
   song song; tách helper thuần `resolve_config_path(explicit, candidates)` để
   test không cần `set_var`.
+- Kiểm tra parser trên dữ liệu thật, không chỉ fixture tự viết: `gh api` trả JSON
+  nén trong khi `curl` trả JSON đẹp. Cùng một payload, hai định dạng — awk chỉ
+  đúng với một định dạng là bug tiềm ẩn. Chuẩn hóa bằng `tr ',' '\n'` trước khi
+  phân tích, và test cả hai định dạng.

@@ -175,6 +175,20 @@
         "bash -n install.sh sạch; chưa chạy được cargo test trên máy Android này nên chờ CI."
       ],
       "outcome": "Đã sửa installer + config discovery + version 0.1.12; chờ CI/Release xác nhận và người dùng cài lại để nhận fix."
+    },
+    {
+      "id": "cell-2026-12-13-003",
+      "created_at": "2026-12-13",
+      "problem": "Parser chọn release trong install.sh có thể chọn sai bản cũ khi GitHub API trả JSON nén một dòng (gh api/proxy), dù curl thường trả JSON xuống dòng.",
+      "hypothesis": "awk đọc tag_name theo dòng; JSON nén làm greedy regex lấy tag_name cuối cùng nên trả v0.1.1 thay vì bản mới nhất.",
+      "action": "Chuẩn hóa bằng tr ',' '\\n' trước awk, bỏ qua draft, không exit sớm; thêm scripts/test-install-parse.sh với fixture đẹp/nén/draft/thiếu asset và chạy trong CI.",
+      "evidence": [
+        "gh api releases > file: parser cũ trả v0.1.1 cho mọi asset; parser mới trả v0.1.12.",
+        "curl tới api.github.com trả JSON đẹp; parser mới cũng trả v0.1.12.",
+        "Fixture draft bị bỏ qua, chọn v9.9.9; fixture thiếu asset linux chọn v0.1.12.",
+        "bash scripts/test-install-parse.sh: 4/4 ok; bash -n install.sh sạch."
+      ],
+      "outcome": "Parser chịu được cả hai định dạng JSON và có test CI; chưa cắt lại tag v0.1.12 vì install.sh luôn tải từ main."
     }
   ]
 }
