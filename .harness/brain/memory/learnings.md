@@ -319,3 +319,15 @@
 - Muốn ép agent abort verify trong live test: file rỗng bị `.gitignore` chặn
   `git add -N`; `read` rỗng không tính, nên hết `max_repair_rounds` sẽ ra
   `turn.aborted` reason `verify`.
+- Chia prompt theo mốc (viết file → tạo repo → sửa CI → xác nhận) giúp không
+  chạm `max_steps=40`; lượt cuối của bài Morphe dùng 34/40 bước.
+- CI xanh với mock không chứng minh script chạy được với upstream. Phải kiểm
+  tra repo/tag/README thật (`MorpheApp/morphe-cli` đã redirect sang
+  `morphe-desktop`, cần Java 21 và patches `.mpp`) trước khi tuyên bố script vá
+  được YouTube.
+- `gh run watch` chạy được từ tool bash của harness và chờ đúng run; dùng nó
+  thay vì đoán trạng thái CI.
+- Provider free có thể abort giữa lượt sau khi đã push commit; lượt sau vẫn
+  tiếp tục được trên workspace cũ, nên không cần rollback hay chạy lại từ đầu.
+- Verify `diff_unreviewed` + directive hoạt động đúng trên repo thật nhiều
+  commit: agent tự `git diff`/`read` rồi qua với `repair_rounds=1`.

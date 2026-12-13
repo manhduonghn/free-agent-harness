@@ -517,3 +517,28 @@
     row idle có `verify.blocks` + error; 78 event, 28 KB.
 - Hệ quả: UI/API đã đủ dữ liệu để giải thích verify; nhánh abort đã có cả
   unit/e2e (CI) và live. Giữ session `ses_600a69a933682181` làm bằng chứng.
+
+## 2026-12-13 — Live 0.1.17: tạo repo YouTube Morphe thật và theo dõi CI
+- Mục tiêu: kiểm tra harness 0.1.17 bằng việc thật thay vì fixture: viết script
+  bash vá YouTube bằng Morphe, tạo repository GitHub mới, push, theo dõi CI và
+  sửa tới khi xanh.
+- Cách chạy: workspace mới `live118/work`, session `ses_d80145bc46f8cb09`,
+  chia 5 prompt nhỏ (giới hạn `max_steps=40`), approval `yolo`, model free
+  `kilo/nvidia/nemotron-3-ultra-550b-a55b:free`.
+- Kết quả:
+  - 90 tool call / 5 lượt; repo public
+    `manhduonghn/harness-live-youtube-morphe-0117`, HEAD `8a7db40`.
+  - CI run `49096489875` success: `bash -n`, kiểm tra thành phần, 5 smoke test
+    (mock git/java, kiểm tra `--out` không trùng, input đứng cuối).
+  - Verify chặn `diff_unreviewed` đúng 2 lần và directive tự sửa; lượt cuối
+    `repair_rounds=1`, `blocks=[]`, `diff_reviewed=true`.
+  - Lượt 4 `turn.aborted` reason `error` do toàn bộ transport provider lỗi
+    mạng giữa chừng (sau khi đã push `227b5fd`); lượt sau tiếp tục bình thường,
+    không mất commit.
+- Kết luận: không phát hiện lỗi code harness mới, giữ nguyên 0.1.17, không bump.
+  CI xanh chỉ xác nhận logic script với mock, **không** xác nhận build
+  Morphe/APK thật (máy không có JDK/Android SDK; upstream hiện là
+  morphe-desktop/Java 21/patches `.mpp`). Nếu cần xác nhận thật, phải thêm job
+  JDK 21 + build/download thật trên runner.
+- Hệ quả: giữ session và repo làm bằng chứng; ghi rõ giới hạn trong báo cáo,
+  không tuyên bố "đã vá được YouTube" khi chưa chạy thật.

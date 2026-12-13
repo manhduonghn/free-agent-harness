@@ -258,6 +258,21 @@
         "CI b9eefef success; tag v0.1.17 CI + Release binaries success; asset Android sha256 4104534e... khớp, health 0.1.17."
       ],
       "outcome": "Đã sửa và phát hành stable v0.1.17. Đường thoát hợp lệ cho file rỗng là git add -N + git diff (directive đã nêu sẵn)."
+    },
+    {
+      "id": "cell-2026-12-13-009",
+      "created_at": "2026-12-13",
+      "problem": "Cần kiểm tra harness 0.1.17 bằng việc thật, không chỉ fixture: agent có tự viết script bash vá YouTube Morphe, tạo repo GitHub mới, push, theo dõi CI và sửa workflow tới xanh không.",
+      "hypothesis": "Nếu bash tool, gh auth, verify/repair và CI loop hoạt động, agent sẽ hoàn thành qua nhiều prompt nhỏ; YAML/heredoc sai sẽ lộ qua CI đỏ và agent tự sửa nếu được yêu cầu đọc log thật.",
+      "action": "Chạy 5 prompt nhỏ trong workspace live118/work (viết file+workflow, tạo repo, đọc log CI, sửa YAML, sửa parse tham số); theo dõi events.jsonl và gh run; không sửa code harness trừ khi có lỗi.",
+      "evidence": [
+        "Session ses_d80145bc46f8cb09: 90 tool.call / 5 lượt, 470 KB events, model kilo/nemotron free; 2 verify.directive diff_unreviewed, lượt cuối repair_rounds=1, blocks=[], diff_reviewed=true.",
+        "Repo manhduonghn/harness-live-youtube-morphe-0117 public, HEAD 8a7db40; CI run 49096489875 success với 5 smoke test + bash -n.",
+        "Hai run đầu đỏ do YAML block scalar/heredoc lồng và mock gradlew sai thư mục; agent đọc log, sửa, push, dùng gh run watch rồi đọc log xác nhận.",
+        "Lượt 4 turn.aborted reason error: toàn bộ transport provider lỗi mạng (broken pipe/connection abort) sau khi đã push 227b5fd; lượt sau tiếp tục, không mất commit.",
+        "Agent tự báo rõ chưa xác nhận build JDK/Android SDK/Morphe thật; CI chỉ chạy mock. Kiểm tra upstream: morphe-cli redirect sang morphe-desktop, Java 21, patches .mpp."
+      ],
+      "outcome": "Harness hoàn thành tác vụ thật; không phát hiện lỗi code mới nên giữ 0.1.17. Giới hạn còn lại: CI xanh chỉ là mock, chưa build/patch thật; muốn xác nhận phải thêm job JDK 21 với morphe-desktop/mpp trên runner."
     }
   ]
 }
