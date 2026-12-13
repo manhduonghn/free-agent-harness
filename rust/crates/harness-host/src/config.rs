@@ -344,15 +344,22 @@ fn first_existing(paths: Vec<PathBuf>) -> Option<PathBuf> {
     paths.into_iter().find(|path| path.is_file())
 }
 
-/// Đường dẫn `config/harness.toml`: `HARNESS_CONFIG` hoặc vị trí chuẩn.
-pub fn harness_config_path() -> Option<PathBuf> {
-    if let Ok(value) = env::var("HARNESS_CONFIG") {
+/// Chọn đường dẫn cấu hình: biến môi trường (nếu có) thắng, sau đó tới danh
+/// sách vị trí chuẩn. Tách khỏi `env` để test được không cần sửa biến toàn cục.
+fn resolve_config_path(explicit: Option<&str>, search: Vec<PathBuf>) -> Option<PathBuf> {
+    if let Some(value) = explicit {
         let value = value.trim();
         if !value.is_empty() {
             return Some(PathBuf::from(value));
         }
     }
-    first_existing(config_search_paths("harness.toml"))
+    first_existing(search)
+}
+
+/// Đường dẫn `config/harness.toml`: `HARNESS_CONFIG` hoặc vị trí chuẩn.
+pub fn harness_config_path() -> Option<PathBuf> {
+    let explicit = env::var("HARNESS_CONFIG").ok();
+    resolve_config_path(explicit.as_deref(), config_search_paths("harness.toml"))
 }
 
 /// Đọc `config/harness.toml`; file thiếu/hỏng trả bảng rỗng để host vẫn chạy.
@@ -368,13 +375,8 @@ pub fn load_harness_table() -> Table {
 
 /// Đường dẫn `config/providers.toml`: `HARNESS_PROVIDERS` hoặc vị trí chuẩn.
 pub fn providers_config_path() -> Option<PathBuf> {
-    if let Ok(value) = env::var("HARNESS_PROVIDERS") {
-        let value = value.trim();
-        if !value.is_empty() {
-            return Some(PathBuf::from(value));
-        }
-    }
-    first_existing(config_search_paths("providers.toml"))
+    let explicit = env::var("HARNESS_PROVIDERS").ok();
+    resolve_config_path(explicit.as_deref(), config_search_paths("providers.toml"))
 }
 
 fn parse_providers_toml(text: &str) -> Result<Catalog, String> {
@@ -934,7 +936,14 @@ mod tests {
     }
 
     #[test]
-    fn explicit_env_config_path_is_honoured() {
+    fn explicit_config_path_is_honoured() {
+        // Không sửa biến môi trường toàn cục (tránh race với test song song):
+        // kiểm tra nhánh "explicit thắng" qua helper thuần.
+        assert_eq!(
+            resolve_config_path(Some(" /x/y/harness.toml "), Vec::new()),
+            Some(PathBuf::from("/x/y/harness.toml"))
+        );
+        assert_eq!(resolve_config_path(Some("   "), Vec::new()), None);
         let dir = std::env::temp_dir().join(format!(
             "harness-config-env-{}",
             std::process::id()
@@ -943,10 +952,10 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("custom.toml");
         fs::write(&path, "[permissions]\nmode = \"yolo\"\n").unwrap();
-        // Chỉ đặt biến trong thời gian ngắn; các test khác không đọc HARNESS_CONFIG.
-        std::env::set_var("HARNESS_CONFIG", &path);
-        assert_eq!(harness_config_path(), Some(path));
-        std::env::remove_var("HARNESS_CONFIG");
+        assert_eq!(
+            resolve_config_path(Some(path.to_str().unwrap()), Vec::new()),
+            Some(path)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
