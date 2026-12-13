@@ -618,3 +618,14 @@
 - 0.1.26: RESEARCH thêm mục JS challenge → Playwright/Selenium; PROVENANCE khóa
   nguồn người dùng nêu (không đổi sang archive.org/mirror), bắt artifact do CI
   của chính repo tạo và không commit file lớn.
+
+## 2026-12-14 — Live 0.1.26 mắc kẹt dựng pipeline trên máy thay vì CI
+- Agent tìm được `justapk` (có source APKMirror + Cloudflare bypass) nhưng thay
+  vì đẩy workflow lên chạy, nó cài pip/lxml/cffi/clang trên Android: lxml build
+  lỗi, cffi build lỗi `aarch64-linux-android-clang` bad ELF, `justapk --help`
+  cũng bad ELF. Mỗi lỗi nó thử một biến thể cài khác, mất hàng chục phút.
+- Nguyên nhân: SELF_HEAL chỉ nói "cài theo thứ tự" mà không nói khi nào *không*
+  nên cài. Máy này thiếu toolchain/OS phù hợp; môi trường đích là CI của repo.
+- 0.1.27: thêm luật "sản phẩm do môi trường khác tạo thì chạy ở môi trường đích,
+  không dựng lại pipeline cục bộ"; lỗi bad ELF/thiếu lib/compiler hỏng là dấu
+  hiệu chuyển CI. Giữ nguyên yêu cầu provenance/tái lập.

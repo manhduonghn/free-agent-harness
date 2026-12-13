@@ -87,6 +87,12 @@ const SELF_HEAL: &str = "\
   (1) package manager của máy, (2) tải bản portable/static vào
   `<workspace>/.harness/bin` rồi `chmod +x` — thư mục này tự có trong PATH của
   `bash`/`exec` (không cần sửa PATH), (3) dùng binary sẵn có trong `$PREFIX/bin`. Nêu rõ cài gì, vì sao.
+- Khi sản phẩm cuối phải do môi trường khác tạo ra (CI của repo, runner,
+  container), không cài/compile cả pipeline trên máy này để chạy thay. Chỉ cài
+  đủ để kiểm tra cục bộ nếu rẻ; còn lại đẩy code + workflow lên rồi chạy ở môi
+  trường đích, sửa theo log. Máy thiếu toolchain/OS phù hợp (lỗi `bad ELF`,
+  thiếu thư viện, compiler hỏng) là dấu hiệu rõ phải chuyển sang CI, không phải
+  cố cài lại nhiều lần.
 - Mọi bước cài/tải/chạy mạng vẫn phải qua approval (trừ khi người dùng đã chọn
   chế độ không hỏi như `yolo`). Nếu người dùng từ chối, dừng và báo thiếu gì kèm
   lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
@@ -819,6 +825,10 @@ mod tests {
         assert!(prompt.contains("tự chẩn đoán và khắc phục"), "prompt thiếu chính sách tự sửa");
         assert!(prompt.contains(".harness/bin"), "prompt thiếu chỗ đặt binary portable");
         assert!(prompt.contains("doctor"), "prompt phải nhắc tool doctor");
+        assert!(
+            prompt.contains("môi trường đích"),
+            "prompt phải nhắc chạy ở môi trường đích thay vì dựng lại pipeline cục bộ"
+        );
     }
 
     #[test]
