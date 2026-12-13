@@ -1953,6 +1953,10 @@ mod tests {
     #[test]
     fn max_repair_rounds_then_aborts_verify() {
         let (mut tools, settings, catalog, transport) = setup("maxrepair");
+        // Đánh dấu workspace là git để verify bắt buộc review diff: model ghi
+        // file rồi kết luận luôn mà không đọc lại -> `diff_unreviewed` lặp lại
+        // cho tới khi hết `max_repair_rounds`.
+        std::fs::create_dir_all(tools.root.join(".git")).unwrap();
         transport.push(
             200,
             r#"{"choices":[{"message":{"role":"assistant","content":null,
