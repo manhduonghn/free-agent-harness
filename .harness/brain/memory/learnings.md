@@ -269,3 +269,9 @@
 - Khi báo lỗi "tool treo", phân biệt: (a) tool thật sự chạy lâu, (b) chờ approval
   tới 300s, (c) binary cũ chưa có cancel/process-group. Kiểm tra version + config
   trước khi sửa thêm code.
+- `Path::parent()` trả `&Path`; muốn `pop()` phải `to_path_buf()` trước (lỗi
+  E0599 chỉ lộ khi build, không lộ khi đọc code). Trên Windows `child.id()`
+  không dùng cho process group, nên chỉ khai báo `child_pid` trong `cfg(unix)`.
+- Test đọc/ghi biến môi trường toàn cục (`HARNESS_CONFIG`) có thể race với test
+  song song; tách helper thuần `resolve_config_path(explicit, candidates)` để
+  test không cần `set_var`.
