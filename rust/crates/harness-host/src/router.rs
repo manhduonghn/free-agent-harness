@@ -172,6 +172,9 @@ impl<'a> Router<'a> {
             // có đáng chờ rồi thử lại hay không.
             let mut min_wait = f64::INFINITY;
             let mut retryable_any = false;
+            // Sự cố mạng (DNS, pipe, TLS) không phải lỗi model: thử lại vài
+            // vòng thay vì bỏ cả lượt dài đang có tiến độ.
+            let mut transport_retries: u32 = 0;
             for (provider, model) in candidates {
                 let Some(client) = self.client_for(&provider) else {
                     errors.push(format!("{provider}/{model}: thiếu API key"));
@@ -210,6 +213,19 @@ impl<'a> Router<'a> {
                         // Không bao giờ fallback sau khi đã stream nội dung: người
                         // dùng đã thấy chữ, thử provider khác sẽ lặp/đoạn.
                         let retryable = error.retryable && !emitted;
+                        // Lỗi mạng tạm thời (DNS/pipe/TLS): không phải model
+                        // hỏng, không nên ghi cooldown rồi đẩy model xuống.
+                        let transport_flake = retryable
+                            && error.status.is_none()
+                            && is_transient_transport(&error.message)
+                            && transport_retries < MAX_TRANSPORT_RETRIES;
+                        if transport_flake {
+                            transport_retries += 1;
+                            retryable_any = true;
+                            min_wait = min_wait.min(TRANSPORT_RETRY_WAIT_S);
+                            errors.push(format!("{provider}/{model}: {}", error.message));
+                            continue;
+                        }
                         // Chỉ chờ khi lỗi thật sự mang tính tạm thời do quá tải
                         // (429/502/503/504 hoặc có Retry-After). Lỗi mạng kiểu
                         // "connection refused" mà chờ sẽ treo lượt vô ích.
@@ -267,6 +283,33 @@ fn has_api_key(env_name: Option<&str>) -> bool {
         Some(name) => std::env::var(name).is_ok(),
         None => false,
     }
+}
+
+/// Số vòng thử lại khi lỗi mạng tạm thời; đủ để vượt một cú rớt mạng ngắn.
+const MAX_TRANSPORT_RETRIES: u32 = 8;
+/// Chờ giữa hai vòng thử lại lỗi mạng.
+const TRANSPORT_RETRY_WAIT_S: f64 = 5.0;
+
+/// Lỗi mạng có khả năng tự hết (DNS, pipe, TLS, timeout) — khác với "connection
+/// refused"/"no route" là lỗi cấu hình/không thể hồi phục trong vài giây.
+fn is_transient_transport(message: &str) -> bool {
+    let text = message.to_ascii_lowercase();
+    const NEEDLES: &[&str] = &[
+        "could not resolve",
+        "cannot resolve",
+        "resolve host",
+        "broken pipe",
+        "connection reset",
+        "recv failure",
+        "kết nối đóng",
+        "unexpected eof",
+        "timed out",
+        "timeout",
+        "tls",
+        "handshake",
+        "temporarily unavailable",
+    ];
+    NEEDLES.iter().any(|needle| text.contains(needle))
 }
 
 #[cfg(test)]
@@ -453,5 +496,105 @@ mod tests {
         assert!(text.contains("đều thất bại"), "{text}");
         assert!(text.contains("down"), "{text}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Transport lỗi mạng N lần đầu rồi trả lời bình thường.
+    struct FlakyTransport {
+        remaining_failures: std::sync::Mutex<u32>,
+        calls: std::sync::Mutex<usize>,
+        message: &'static str,
+    }
+
+    impl Transport for FlakyTransport {
+        fn name(&self) -> &'static str {
+            "flaky"
+        }
+
+        fn execute(&self, _request: &http::Request) -> Result<http::Response, String> {
+            *self.calls.lock().unwrap() += 1;
+            let mut left = self.remaining_failures.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(self.message.to_string());
+            }
+            Ok(http::Response::new(
+                200,
+                std::collections::BTreeMap::new(),
+                Box::new(std::io::Cursor::new(
+                    br#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#
+                        .to_vec(),
+                )),
+            ))
+        }
+    }
+
+    #[test]
+    fn retries_transient_transport_error_instead_of_aborting() {
+        let path = std::env::temp_dir().join("harness-router-flaky.json");
+        let _ = std::fs::remove_file(&path);
+        let settings = settings(path.to_str().unwrap());
+        let catalog = Catalog::builtin();
+        let health = HealthStore::new(Some(path.clone()));
+        // 6 candidate: vòng đầu hỏng hết, vòng sau model đầu trả lời.
+        let transport = Arc::new(FlakyTransport {
+            remaining_failures: std::sync::Mutex::new(6),
+            calls: std::sync::Mutex::new(0),
+            message: "curl: (6) Could not resolve host: ai-gateway.kilo.ai",
+        });
+        let mut router = Router::with_transport(
+            &settings,
+            &catalog,
+            health,
+            Arc::clone(&transport) as Arc<dyn Transport>,
+        );
+        router.rate_wait_s = 60;
+        let outcome = router
+            .chat(&[message("hi")], None, false, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(outcome.reply.text(), "ok");
+        assert!(
+            *transport.calls.lock().unwrap() >= 7,
+            "phải thử lại sau sự cố mạng"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn connection_refused_is_not_retried() {
+        let path = std::env::temp_dir().join("harness-router-refused.json");
+        let _ = std::fs::remove_file(&path);
+        let settings = settings(path.to_str().unwrap());
+        let catalog = Catalog::builtin();
+        let health = HealthStore::new(Some(path.clone()));
+        let transport = Arc::new(FlakyTransport {
+            remaining_failures: std::sync::Mutex::new(1000),
+            calls: std::sync::Mutex::new(0),
+            message: "curl: (7) Failed to connect: Connection refused",
+        });
+        let mut router = Router::with_transport(
+            &settings,
+            &catalog,
+            health,
+            Arc::clone(&transport) as Arc<dyn Transport>,
+        );
+        router.rate_wait_s = 3600;
+        let error = router
+            .chat(&[message("hi")], None, false, &mut |_, _| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("đều thất bại"));
+        let calls = *transport.calls.lock().unwrap();
+        assert!(calls <= 6, "không được thử lại connection refused: {calls}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn transient_transport_classification() {
+        assert!(is_transient_transport(
+            "curl (sạch LD_LIBRARY_PATH): curl: (6) Could not resolve host: x"
+        ));
+        assert!(is_transient_transport("curl: ghi body cho curl lỗi: Broken pipe"));
+        assert!(is_transient_transport("TLS handshake timeout"));
+        assert!(!is_transient_transport("Connection refused"));
+        assert!(!is_transient_transport("No route to host"));
     }
 }
