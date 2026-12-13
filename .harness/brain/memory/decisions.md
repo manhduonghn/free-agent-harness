@@ -440,4 +440,19 @@
   - Mở lại session cũ `ses_e8eb0cddd09848e2` trên 0.1.14: các `turn.done` cũ
     (seq 1443/1845) giờ project thành idle `verify` thay vì `succeeded`.
   - Đã xoá session test; session cũ giữ nguyên làm bằng chứng.
+- Kiểm chứng thêm sau khi phát hành stable `v0.1.14`:
+  - Release stable có asset Android arm64; server thật 8787 chạy `0.1.14`.
+  - Test abort live: yêu cầu gọi `read data.txt` 5 lần y hệt → engine ghi
+    `turn.aborted` reason `verify`, **không** có `turn.done`; UI idle outcome
+    `verify`, meta outcome `verify`.
+  - Test repair directive với file untracked: model bị chặn `diff_unreviewed`,
+    directive mới khiến nó chạy `git diff` (kèm `git add -N`) rồi hoàn tất sau
+    7 bước, thay vì lặp vô hạn như session cũ.
+  - Test app thật: giao harness 0.1.14 thêm nút Chia sẻ vào `DetailScreen` của
+    `kkphim-android`. Kết quả: `changed_files` đúng 1 file dạng tương đối,
+    `diff_reviewed = true`, `blocks = []`, `can_complete = true`,
+    `repair_rounds = 0`, `turn.done` succeeded sau 15 bước; chỉ warning
+    `no_test_command`/`success_without_evidence`. Diff đúng yêu cầu
+    (`Intent.ACTION_SEND` + link), đã commit `c9c44b8` trong repo app (chưa
+    build vì không có JDK/Gradle).
 

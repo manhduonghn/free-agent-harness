@@ -299,4 +299,9 @@
   đối và `diff_reviewed` không thành true thì đang tái hiện lỗi cũ.
 - Khi máy không có toolchain, đẩy commit lên `main` để CI + pre-release xác nhận;
   sau đó cài asset pre-release và kiểm tra bằng session thật thay vì chỉ tin CI.
+- Test harness bằng một việc thật trên repo thật (thêm nút Chia sẻ) cho tín hiệu
+  tốt hơn prompt giả: 15 bước, `repair_rounds=0`, `diff_reviewed=true`.
+- Reasoning stream của model free có thể sinh hàng nghìn event `assistant.delta`
+  trong một lượt (～470 KB events). Chưa phải lỗi, nhưng nếu UI lag thì nên gộp
+  hoặc giới hạn delta reasoning.
 

@@ -216,7 +216,7 @@
         "events seq 1954-1964: mọi lượt chỉ báo kilo/kilo-auto/free hoặc nemotron 429, không có fallback model free khác.",
         "Đọc code: path_of cắt / đầu; serve.run_turn đặt pinned từ meta.provider_id/model_id; run_session luôn result.outcome=succeeded."
       ],
-      "outcome": "Đã sửa source + thêm test (path tuyệt đối/legacy, blocked verify, pinning); bump 0.1.14. CI run 49063428078 xanh (Rust test/build, Android, core self-test). Cài binary 0.1.14 từ pre-release, restart server 8787: lượt live write/read bằng path tuyệt đối kết thúc succeeded với changed_files tương đối, diff_reviewed=true, blocks=[]; session cũ ses_e8eb0cddd09848e2 giờ hiện idle verify cho turn.done can_complete=false."
+      "outcome": "Đã sửa source + thêm test (path tuyệt đối/legacy, blocked verify, pinning); bump 0.1.14. CI run 49063428078 xanh (Rust test/build, Android, core self-test). Cài binary 0.1.14 từ pre-release, restart server 8787: lượt live write/read bằng path tuyệt đối kết thúc succeeded với changed_files tương đối, diff_reviewed=true, blocks=[]; session cũ ses_e8eb0cddd09848e2 giờ hiện idle verify cho turn.done can_complete=false. Phát hành stable v0.1.14. Test abort live (read lặp 5 lần) ra turn.aborted reason verify, không turn.done, meta outcome verify. Test app thật kkphim-android: thêm nút Chia sẻ, 15 bước, repair_rounds=0, blocks=[], succeeded; diff đã commit c9c44b8."
     }
   ]
 }
