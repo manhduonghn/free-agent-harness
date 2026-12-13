@@ -203,6 +203,20 @@
         "Test cũ chỉ có assistant message nên parts.len()==0 trùng out index 0, pass nhầm."
       ],
       "outcome": "Đã sửa ánh xạ và thêm test tái hiện; CI/Release 0.1.13 xanh. Server thật đã cập nhật binary 0.1.13 + restart cổng 8787 (PPID 1), giữ bản backup 0.1.12. Lượt thử mới: bash echo live-013 trả status=completed, output 'live-013 [exit 0]', outcome succeeded, không hỏi quyền; đã xoá session test."
+    },
+    {
+      "id": "cell-2026-12-13-005",
+      "created_at": "2026-12-13",
+      "problem": "Agent dựng app Android bị kẹt: verify báo diff_unreviewed lặp lại dù đã sửa/đọc, turn.done can_complete=false nhưng outcome succeeded, và lượt sau chỉ thử đúng model cũ nên 429 là chết.",
+      "hypothesis": "Ba lỗi độc lập: (a) changed_files lưu path tuyệt đối trong khi read/diff dùng path tương đối; (b) directive chỉ mách git diff trong khi file untracked nên diff rỗng; (c) serve ghim model của lượt trước vào settings.pinned, tắt fallback.",
+      "action": "Chuẩn hoá path bằng workspace_relative (kể cả event cũ thiếu / đầu); blocked verify trả outcome verify + turn.aborted; projection turn.done đọc can_complete; directive nêu rõ untracked/read; chỉ pin khi user chọn hoặc HARNESS_PROVIDER; mô tả write yêu cầu read trước khi ghi đè.",
+      "evidence": [
+        "events seq 1238/1343/1440: changed_files dạng data/data/.../kkphim-android/app/..., diff_covered=[], read trước write nên reviewed rỗng.",
+        "events seq 1443/1845: turn.done can_complete=false, verified=false nhưng session projection hiện outcome succeeded.",
+        "events seq 1954-1964: mọi lượt chỉ báo kilo/kilo-auto/free hoặc nemotron 429, không có fallback model free khác.",
+        "Đọc code: path_of cắt / đầu; serve.run_turn đặt pinned từ meta.provider_id/model_id; run_session luôn result.outcome=succeeded."
+      ],
+      "outcome": "Đã sửa source + thêm test (path tuyệt đối/legacy, blocked verify, pinning); bump 0.1.14. Chưa chạy cargo trên máy này (không có toolchain), cần CI xác nhận."
     }
   ]
 }

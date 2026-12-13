@@ -33,7 +33,7 @@ Tùy chọn:
 # cài pre-release mới nhất của main (mặc định cũng đã chọn bản mới nhất)
 ... | bash -s -- --version pre-release
 # ghim bản stable cụ thể
-... | bash -s -- --version v0.1.13
+... | bash -s -- --version v0.1.14
 # đổi thư mục cài
 ... | bash -s -- --dir "$HOME/bin"
 # cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)

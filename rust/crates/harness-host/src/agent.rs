@@ -656,6 +656,22 @@ pub fn run_session_with_content(
             }
             result.verified = decision.verified;
             result.verification = Some(decision.as_event());
+            if !decision.can_complete() {
+                // Hết lượt sửa mà vẫn còn vấn đề chặn: không được báo
+                // "succeeded". UI/CLI phải thấy outcome `verify` và biết lượt
+                // này chưa thể kết thúc, thay vì tưởng agent đã hoàn thành.
+                let codes = decision
+                    .blocks
+                    .iter()
+                    .map(|issue| issue.code.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let message = format!(
+                    "chưa thể kết thúc: còn {} vấn đề chặn ({codes})",
+                    decision.blocks.len()
+                );
+                return abort_session(session, result, "verify", &message);
+            }
             result.outcome = "succeeded".to_string();
             let _ = session.append("verify.completed", decision.as_event());
             let _ = session.append(
@@ -1869,6 +1885,74 @@ mod tests {
             outcome.text
         );
         assert!(outcome.steps >= 3, "{}", outcome.steps);
+        let _ = std::fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
+    fn blocked_verify_does_not_report_session_success() {
+        if !crate::verify::have_binary("sh") {
+            return;
+        }
+        let (mut tools, settings, catalog, transport) = setup("session-blocked");
+        tools.allow_shell = true;
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"c1","type":"function","function":{"name":"write",
+            "arguments":"{\"path\":\"out.txt\",\"content\":\"hi\"}"}}]}}]}"#,
+        );
+        for _ in 0..3 {
+            transport.push(
+                200,
+                r#"{"choices":[{"message":{"role":"assistant","content":"đã xong"}}]}"#,
+            );
+        }
+        let session =
+            crate::session::Session::create(&settings.session_home, &settings.workdir, None)
+                .unwrap();
+        let mut router = build_router(&settings, &catalog, transport);
+        let cancel = AtomicBool::new(false);
+        let outcome = run_session(
+            &mut router,
+            &mut tools,
+            &session,
+            "tạo out.txt",
+            &AgentConfig {
+                stream: false,
+                approval: "full-auto".to_string(),
+                verify: crate::verify::VerifyConfig {
+                    verify_command: Some("sh test_ok.sh".to_string()),
+                    ..crate::verify::VerifyConfig::default()
+                },
+                ..AgentConfig::default()
+            },
+            &cancel,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            outcome.outcome, "verify",
+            "error={:?} steps={} requests={}",
+            outcome.error, outcome.steps, outcome.requests
+        );
+        assert_eq!(outcome.verified, Some(false));
+        let kinds: Vec<String> = session
+            .events()
+            .iter()
+            .filter_map(|event| event.get("type").and_then(Json::as_str))
+            .map(|kind| kind.to_string())
+            .collect();
+        assert!(kinds.iter().any(|kind| kind == "turn.aborted"), "{kinds:?}");
+        assert!(!kinds.iter().any(|kind| kind == "turn.done"), "{kinds:?}");
+        let idle = session
+            .ui_messages()
+            .into_iter()
+            .rev()
+            .find(|row| row.get("type").and_then(Json::as_str) == Some("idle"))
+            .unwrap();
+        assert_eq!(
+            idle.get("outcome").and_then(Json::as_str),
+            Some("verify")
+        );
         let _ = std::fs::remove_dir_all(&tools.root);
     }
 

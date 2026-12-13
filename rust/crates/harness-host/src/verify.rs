@@ -394,10 +394,11 @@ impl ExecutionVerifier {
         let mut seeded = 0usize;
         if let Some(files) = evidence.get("changed_files").and_then(Json::as_arr) {
             for file in files.iter().filter_map(Json::as_str) {
-                if file.is_empty() {
+                let path = self.workspace_relative(file);
+                if path.is_empty() {
                     continue;
                 }
-                self.changed.insert(file.to_string(), 0);
+                self.changed.insert(path, 0);
                 seeded += 1;
             }
         }
@@ -420,6 +421,52 @@ impl ExecutionVerifier {
     pub fn begin_step(&mut self, step: usize) {
         self.step = step;
         self.step_progress = false;
+    }
+
+    /// Đưa path từ tool call về dạng tương đối so với workspace. Model có thể
+    /// gọi `write`/`read` bằng đường dẫn tuyệt đối; nếu giữ nguyên, cùng một
+    /// file sẽ có hai khoá khác nhau (`/abs/app/Main.kt` và `app/Main.kt`)
+    /// khiến bước "đọc lại file đã sửa" không bao giờ khớp.
+    fn workspace_relative(&self, raw: &str) -> String {
+        let mut path = raw.trim().replace('\\', "/");
+        while let Some(rest) = path.strip_prefix("./") {
+            path = rest.to_string();
+        }
+        if path.is_empty() {
+            return path;
+        }
+        // `ToolRuntime` canonicalize workspace, còn model có thể gọi bằng path
+        // tuyệt đối chưa canonical (`/data/data/...` ↔ `/data/user/0/...` trên
+        // Android). So cả dạng gốc lẫn dạng canonical để cùng một file không
+        // sinh hai khoá khác nhau.
+        let mut roots = vec![self.root.to_string_lossy().replace('\\', "/")];
+        if let Ok(root) = std::fs::canonicalize(&self.root) {
+            let root = root.to_string_lossy().replace('\\', "/");
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        // Event cũ lưu path tuyệt đối đã bị cắt mất dấu `/` đầu
+        // (`data/data/.../repo/app/Main.kt`). Thử thêm `/` để khôi phục đúng
+        // đường dẫn tương đối thay vì giữ nguyên cả đường dẫn máy.
+        let absolute = format!("/{path}");
+        let mut candidates = vec![path.clone(), absolute.clone()];
+        for candidate in [&path, &absolute] {
+            if let Ok(resolved) = std::fs::canonicalize(candidate) {
+                candidates.push(resolved.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        for root in &roots {
+            let prefix = format!("{root}/");
+            for candidate in &candidates {
+                if let Some(rest) = candidate.strip_prefix(&prefix) {
+                    if !rest.is_empty() {
+                        return rest.to_string();
+                    }
+                }
+            }
+        }
+        path.trim_start_matches('/').to_string()
     }
 
     #[allow(dead_code)] // dùng trong test và để caller đọc trạng thái pha
@@ -480,7 +527,7 @@ impl ExecutionVerifier {
         let mut progress = false;
 
         if (name == "write" || name == "edit") && ok {
-            let path = path_of(args);
+            let path = self.workspace_relative(&path_of(args));
             if !path.is_empty() {
                 let fingerprint = file_fingerprint(&self.root, &path).or_else(|| {
                     args.get("content")
@@ -517,7 +564,7 @@ impl ExecutionVerifier {
                 }
             }
         } else if name == "read" && ok {
-            let path = path_of(args);
+            let path = self.workspace_relative(&path_of(args));
             let has_content = !result.output.trim().is_empty();
             if has_content && self.changed.contains_key(&path) && self.step >= self.changed[&path] {
                 self.reviewed.insert(path);
@@ -673,7 +720,7 @@ impl ExecutionVerifier {
         }
         let mut issues = Vec::new();
         for raw in paths {
-            let path = normalize_relative(raw);
+            let path = self.workspace_relative(raw);
             if path.is_empty() || path == ".git" || path.starts_with(".git/") {
                 continue;
             }
@@ -1008,10 +1055,15 @@ impl ExecutionVerifier {
         if blocks.iter().any(|issue| issue.code == "diff_unreviewed") {
             if self.is_git {
                 lines.push(format!(
-                    "{index}. Chạy `git diff` (hoặc `git diff --check`) và đọc lại thay đổi."
+                    "{index}. Chạy `git diff` và đọc nội dung thay đổi (đừng dùng \
+                     `--stat`/`--check` thay cho diff). File mới chưa được git theo dõi \
+                     sẽ không hiện trong `git diff`: `read` lại từng file đó, hoặc chạy \
+                     `git add -N <file>` rồi `git diff`."
                 ));
             } else {
-                lines.push(format!("{index}. Đọc lại các file đã sửa để rà thay đổi."));
+                lines.push(format!(
+                    "{index}. Đọc lại từng file đã sửa (dùng `read`) để rà thay đổi."
+                ));
             }
             index += 1;
         }
@@ -1412,15 +1464,7 @@ fn path_of(args: &Json) -> String {
     while let Some(rest) = raw.strip_prefix("./") {
         raw = rest.to_string();
     }
-    raw.trim_start_matches('/').to_string()
-}
-
-fn normalize_relative(raw: &str) -> String {
-    let mut path = raw.trim().replace('\\', "/");
-    while let Some(rest) = path.strip_prefix("./") {
-        path = rest.to_string();
-    }
-    path.trim_start_matches('/').to_string()
+    raw
 }
 
 /// File cấu hình quyết định lệnh build/test; sửa nó trong cùng lượt nghĩa là
@@ -1752,6 +1796,55 @@ mod tests {
         empty.begin_step(2);
         empty.observe_tool("bash", &args(r#"{"command":"git diff"}"#), &ok(""));
         assert!(!empty.diff_reviewed(), "diff rỗng không chứng minh đã đọc");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn absolute_tool_paths_resolve_to_workspace_relative() {
+        let root = workspace("absolute-paths");
+        fs::create_dir_all(root.join("app")).unwrap();
+        fs::write(root.join("app/Main.kt"), "fun main() {}\n").unwrap();
+        let config = VerifyConfig {
+            verify_command: Some("sh ok.sh".to_string()),
+            ..VerifyConfig::default()
+        };
+        let mut verifier = ExecutionVerifier::new(&root, &config, "build");
+        verifier.begin_turn("sửa file");
+        verifier.begin_step(1);
+        let absolute = root
+            .join("app/Main.kt")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let write_args = object(vec![
+            ("path", Json::Str(absolute.clone())),
+            ("content", Json::Str("fun main() {}\n".to_string())),
+        ]);
+        verifier.observe_tool("write", &write_args, &ok("wrote"));
+
+        let evidence = verifier.evidence();
+        let changed = evidence
+            .get("changed_files")
+            .and_then(Json::as_arr)
+            .unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].as_str(), Some("app/Main.kt"));
+        let legacy = format!(
+            "{}/app/Main.kt",
+            root.to_string_lossy().trim_start_matches('/')
+        );
+        assert_eq!(
+            verifier.workspace_relative(&legacy),
+            "app/Main.kt",
+            "event cũ lưu path tuyệt đối thiếu `/` đầu vẫn phải chuẩn hoá được"
+        );
+
+        verifier.begin_step(2);
+        let read_args = object(vec![("path", Json::Str(absolute))]);
+        verifier.observe_tool("read", &read_args, &ok("fun main() {}\n"));
+        assert!(
+            verifier.diff_reviewed(),
+            "read bằng đường dẫn tuyệt đối phải khớp file đã sửa"
+        );
         let _ = fs::remove_dir_all(root);
     }
 

@@ -397,3 +397,36 @@
   (`setsid/nohup`, PPID 1) với đúng cờ `--web --no-auth`. Lượt thử mới trên
   server thật: bash `echo live-013` → `status=completed`, output `live-013
   [exit 0]`, lượt `succeeded`, không hỏi quyền. Đã xoá các session test.
+
+## 2026-12-13 — Sửa lỗi harness lộ ra khi agent làm app Android
+
+- Bối cảnh: session `ses_e8eb0cddd09848e2` cho agent dựng app Android. Sau 40
+  bước đầu (chỉ kịp viết file), các lượt sau bị chặn `diff_unreviewed` lặp lại;
+  cuối cùng `turn.done` ghi `can_complete=false`, `verified=false` nhưng outcome
+  vẫn là `succeeded`; các lượt sau đó chết vì 429 của đúng model đã dùng.
+- Căn nguyên:
+  1. `verify.changed` lưu path tuyệt đối khi agent gọi `write`/`read` bằng
+     đường dẫn tuyệt đối, còn `diff_covered`/`read` dùng path tương đối → không
+     bao giờ khớp, nên `diff_unreviewed` không thể hết dù đã đọc file.
+  2. Repair directive chỉ khuyên `git diff`/`git diff --check`; file mới còn
+     untracked nên `git diff` rỗng, agent không có cách làm đúng.
+  3. `serve::run_turn` đặt `settings.pinned = (meta.provider_id.is_some() && ...)`;
+     mọi session đã chạy xong bị ghim vào model cũ, nên khi model đó 429 router
+     không fallback sang model free khác.
+  4. `run_session` trả `succeeded` dù `decision.can_complete()` false; session
+     projection cũng luôn ghi idle outcome `succeeded`.
+- Quyết định:
+  - Chuẩn hoá mọi path tool về tương đối workspace (`workspace_relative`), hỗ
+    trợ cả event cũ đã bị cắt `/` đầu.
+  - Khi hết `max_repair_rounds` mà còn block: trả outcome `verify`, ghi
+    `turn.aborted` thay vì `turn.done`; projection đọc `can_complete` để event
+    cũ không còn hiện `succeeded`.
+  - Directive diff nêu rõ `--stat`/`--check` không đủ, file untracked phải
+    `read` lại hoặc `git add -N` trước `git diff`.
+  - Chỉ ghim model khi người dùng chọn tường minh hoặc `HARNESS_PROVIDER`;
+    model lượt trước chỉ là gợi ý/budget.
+  - Mô tả tool `write` nói rõ phải `read` trước khi ghi đè file đã tồn tại.
+- Kiểm chứng: thêm test cho path tuyệt đối/legacy, blocked verify không báo
+  success, và pinning; máy này không có `cargo` nên chưa chạy test cục bộ —
+  để CI `cargo test --workspace` xác nhận. Bump `0.1.14`.
+

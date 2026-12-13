@@ -75,7 +75,7 @@ Dùng:
   --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
-  --version TAG     bản cụ thể, ví dụ v0.1.13 hoặc pre-release
+  --version TAG     bản cụ thể, ví dụ v0.1.14 hoặc pre-release
   --stable          chỉ lấy bản stable mới nhất (bỏ qua pre-release của main)
   -h, --help        trợ giúp
 

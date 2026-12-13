@@ -179,7 +179,10 @@ Engine ghi event `verify.phase` khi chuyển pha, `verify.issue` khi phát hiệ
 `TurnResult` có thêm `verified` và `verification` (blocks/warnings/evidence).
 Nếu còn vấn đề chặn, engine cho model tối đa `max_repair_rounds` lượt để sửa và
 kiểm chứng lại. Hết lượt sửa mà vẫn thiếu bằng chứng, câu trả lời được gắn
-`[chưa kiểm chứng] ...` thay vì tuyên bố thành công.
+`[chưa kiểm chứng] ...` thay vì tuyên bố thành công. Ở `run_session` (CLI/serve),
+lượt đó kết thúc với outcome `verify` và event `turn.aborted`, không phải
+`turn.done`/`succeeded`; event `turn.done` cũ có `can_complete = false` cũng được
+projection thành idle outcome `verify`.
 
 Cấu hình trong `config/harness.toml`:
 

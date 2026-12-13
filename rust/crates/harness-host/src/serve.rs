@@ -306,6 +306,36 @@ impl LiveSession {
     }
 }
 
+/// Áp model cho lượt chạy. Model của lượt trước chỉ dùng làm gợi ý (và cho
+/// budget context); chỉ lựa chọn tường minh của người dùng mới được ghim.
+/// Trước đây mọi session đã chạy xong đều bị ghim vào provider/model cũ, nên
+/// khi model đó bị 429 router không còn fallback sang model free khác.
+fn apply_session_route(
+    settings: &mut Settings,
+    meta_provider: Option<&str>,
+    meta_model: Option<&str>,
+    user_provider: String,
+    user_model: String,
+    user_pinned: bool,
+) {
+    // `settings.pinned` có thể đến từ HARNESS_PROVIDER/HARNESS_MODEL của server;
+    // giữ nguyên lựa chọn đó. Chỉ khi không ghim cấu hình mới dùng model của
+    // lượt trước làm gợi ý.
+    if !settings.pinned {
+        if let Some(provider) = meta_provider {
+            settings.provider = provider.to_string();
+        }
+        if let Some(model) = meta_model {
+            settings.model = model.to_string();
+        }
+    }
+    if user_pinned {
+        settings.provider = user_provider;
+        settings.model = user_model;
+    }
+    settings.pinned = settings.pinned || user_pinned;
+}
+
 fn run_turn(state: &Arc<State>, live: &Arc<LiveSession>, session: &Session, job: &PromptJob) {
     let text = &job.text;
     let mut settings = state.settings.clone();
@@ -315,18 +345,14 @@ fn run_turn(state: &Arc<State>, live: &Arc<LiveSession>, session: &Session, job:
     let mut agent = "build".to_string();
     {
         let meta = live.meta.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some(provider) = &meta.provider_id {
-            settings.provider = provider.clone();
-        } else if user_pinned {
-            settings.provider = user_provider;
-        }
-        if let Some(model) = &meta.model_id {
-            settings.model = model.clone();
-        } else if user_pinned {
-            settings.model = user_model;
-        }
-        settings.pinned =
-            (meta.provider_id.is_some() && meta.model_id.is_some()) || user_pinned;
+        apply_session_route(
+            &mut settings,
+            meta.provider_id.as_deref(),
+            meta.model_id.as_deref(),
+            user_provider,
+            user_model,
+            user_pinned,
+        );
         if meta.agent == "plan" {
             agent = "plan".to_string();
         }
@@ -3048,6 +3074,84 @@ mod tests {
         assert!(client_disconnected("Broken pipe (os error 32)"));
         assert!(client_disconnected("Connection reset by peer (os error 104)"));
         assert!(!client_disconnected("không bind được 127.0.0.1:8787"));
+    }
+
+    #[test]
+    fn previous_model_does_not_pin_session_route() {
+        let mut settings = Settings {
+            workdir: std::env::temp_dir(),
+            session_home: std::env::temp_dir(),
+            health_path: std::env::temp_dir().join("health.json"),
+            provider: "kilo".to_string(),
+            model: crate::config::DEFAULT_MODEL.to_string(),
+            base_url: None,
+            pinned: false,
+            allow_paid: false,
+            approval: "full-auto".to_string(),
+        };
+        apply_session_route(
+            &mut settings,
+            Some("kilo"),
+            Some("kilo-auto/free"),
+            "openrouter".to_string(),
+            "other/free".to_string(),
+            false,
+        );
+        assert!(!settings.pinned, "model lượt trước không được ghim");
+        assert_eq!(settings.provider, "kilo");
+        assert_eq!(settings.model, "kilo-auto/free");
+    }
+
+    #[test]
+    fn explicit_user_model_pins_session_route() {
+        let mut settings = Settings {
+            workdir: std::env::temp_dir(),
+            session_home: std::env::temp_dir(),
+            health_path: std::env::temp_dir().join("health.json"),
+            provider: "kilo".to_string(),
+            model: crate::config::DEFAULT_MODEL.to_string(),
+            base_url: None,
+            pinned: false,
+            allow_paid: false,
+            approval: "full-auto".to_string(),
+        };
+        apply_session_route(
+            &mut settings,
+            Some("kilo"),
+            Some("kilo-auto/free"),
+            "openrouter".to_string(),
+            "other/free".to_string(),
+            true,
+        );
+        assert!(settings.pinned, "lựa chọn của người dùng phải được ghim");
+        assert_eq!(settings.provider, "openrouter");
+        assert_eq!(settings.model, "other/free");
+    }
+
+    #[test]
+    fn env_pinned_route_survives_turn() {
+        let mut settings = Settings {
+            workdir: std::env::temp_dir(),
+            session_home: std::env::temp_dir(),
+            health_path: std::env::temp_dir().join("health.json"),
+            provider: "openrouter".to_string(),
+            model: "pinned/free".to_string(),
+            base_url: None,
+            pinned: true,
+            allow_paid: false,
+            approval: "full-auto".to_string(),
+        };
+        apply_session_route(
+            &mut settings,
+            Some("kilo"),
+            Some("kilo-auto/free"),
+            "".to_string(),
+            "".to_string(),
+            false,
+        );
+        assert!(settings.pinned, "ghim từ HARNESS_PROVIDER không bị mất");
+        assert_eq!(settings.provider, "openrouter");
+        assert_eq!(settings.model, "pinned/free");
     }
 
     #[test]

@@ -533,11 +533,19 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                 }
             }
             "turn.done" => {
+                // `turn.done` cũ có thể mang `can_complete = false` (các bản
+                // trước vẫn ghi outcome succeeded). Không được hiển thị nó như
+                // một lượt thành công: UI phải thấy `verify`.
+                let can_complete = data
+                    .get("can_complete")
+                    .and_then(Json::as_bool)
+                    .unwrap_or(true);
+                let outcome = if can_complete { "succeeded" } else { "verify" };
                 let mut idle = object(vec![
                     ("id", Json::Str(format!("idle_{seq}"))),
                     ("type", Json::Str("idle".to_string())),
                     ("time", object(vec![("created", Json::Num(ts as f64))])),
-                    ("outcome", Json::Str("succeeded".to_string())),
+                    ("outcome", Json::Str(outcome.to_string())),
                 ]);
                 if let Some(verified) = data.get("verified") {
                     idle.insert("verified", verified.clone());
@@ -975,6 +983,11 @@ mod tests {
             .find(|row| row.get("type").and_then(Json::as_str) == Some("idle"))
             .unwrap();
         assert_eq!(idle.get("verified").and_then(Json::as_bool), Some(false));
+        assert_eq!(
+            idle.get("outcome").and_then(Json::as_str),
+            Some("verify"),
+            "can_complete=false không được hiển thị là succeeded"
+        );
 
         session
             .append(

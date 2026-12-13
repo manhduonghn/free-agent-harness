@@ -285,3 +285,13 @@
   chạy thật.
 - Fixture test một message có thể pass nhầm khi index trùng; thêm user message
   phía trước để lộ lỗi off-by-index.
+- Khoá path trong verifier phải cùng một dạng (tương đối workspace) cho
+  `write`, `read`, `git diff` và event cũ. Chỉ cần một chỗ dùng path tuyệt đối
+  là `diff_unreviewed` kẹt vĩnh viễn dù agent đã đọc file.
+- `can_complete=false` không bao giờ được map thành outcome `succeeded`; event
+  cũ cũng phải được projection lại thành `verify` để lịch sử không nói dối.
+- Khi model của lượt trước được dùng làm "gợi ý", đừng biến nó thành pin: 429
+  của một model free sẽ chặn toàn bộ fallback free khác.
+- Repair directive phải khả thi với trạng thái repo thật: `git diff` không hiện
+  file untracked, nên luôn kèm phương án `read` lại file hoặc `git add -N`.
+
