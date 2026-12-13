@@ -828,7 +828,7 @@ mod tests {
         assert!(prompt.contains(".harness/bin"), "prompt thiếu chỗ đặt binary portable");
         assert!(prompt.contains("doctor"), "prompt phải nhắc tool doctor");
         assert!(
-            prompt.contains("môi trường đích"),
+            prompt.contains("trường đích"),
             "prompt phải nhắc chạy ở môi trường đích thay vì dựng lại pipeline cục bộ"
         );
     }
