@@ -2860,6 +2860,7 @@ fn run_command(
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let mut cancelled = false;
+    #[cfg(unix)]
     let child_pid = child.id();
     let status = loop {
         if cancel

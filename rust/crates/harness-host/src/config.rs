@@ -312,7 +312,8 @@ fn config_search_paths(file_name: &str) -> Vec<PathBuf> {
     }
     // Layout cài đặt: <bin>/config, <bin>/../config, <bin>/../../config.
     if let Ok(exe) = env::current_exe() {
-        if let Some(mut dir) = exe.parent() {
+        if let Some(parent) = exe.parent() {
+            let mut dir = parent.to_path_buf();
             for _ in 0..3 {
                 out.push(dir.join("config").join(file_name));
                 if !dir.pop() {
