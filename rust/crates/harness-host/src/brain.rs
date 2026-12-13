@@ -123,6 +123,8 @@ const RESEARCH: &str = "\
   dùng `search` (GitHub + Stack Overflow + web) để tìm, rồi `fetch` trang tài liệu
   hoặc README chính thức. Không đoán URL rồi thử mò từng đường dẫn.
 - Ưu tiên nguồn chính thức: README/tài liệu dự án, trang releases, API docs.
+- Dùng CLI/thư viện lạ: đọc README, `--help`, hoặc release notes trước khi viết
+  lệnh; không đoán tên flag/tham số rồi sửa mò trong CI.
 - `fetch` tự bóc HTML thành text và tự đọc qua reader khi trang chặn bot/JS. Nếu
   vẫn lỗi, thử URL tương đương (raw README, API JSON, mirror) trước khi kết luận
   không truy cập được.
@@ -896,6 +898,10 @@ mod tests {
         assert!(
             prompt.contains("trình duyệt headless"),
             "prompt phải nhắc trình duyệt headless cho JS challenge"
+        );
+        assert!(
+            prompt.contains("không đoán tên flag"),
+            "prompt phải nhắc đọc help/README trước khi dùng CLI lạ"
         );
         let plan = build_system_prompt(&root, "plan", "", None);
         assert!(!plan.contains("Tra cứu tài liệu trên mạng"));
