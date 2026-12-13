@@ -202,7 +202,7 @@
         "Đọc code: tool_parts.insert(call_id, parts.len()) rồi out.get_mut(index) → message user không có 'content' nên continue.",
         "Test cũ chỉ có assistant message nên parts.len()==0 trùng out index 0, pass nhầm."
       ],
-      "outcome": "Đã sửa ánh xạ và thêm test tái hiện; chờ CI/Release 0.1.13 rồi cài lại để kiểm chứng trên server sống."
+      "outcome": "Đã sửa ánh xạ và thêm test tái hiện; CI/Release 0.1.13 xanh. Chạy server tạm 0.1.13 trên bản copy HARNESS_HOME: cùng session cũ trả tool status=completed, content 'harness-live-ok [exit 0]'. Server thật 0.1.12 vẫn đang chạy, chờ người dùng xác nhận cập nhật."
     }
   ]
 }

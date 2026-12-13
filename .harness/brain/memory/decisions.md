@@ -388,3 +388,7 @@
 - Bài học: test chỉ có một message có thể che lỗi off-by-index; luôn dựng fixture
   giống luồng thật (user → assistant → tool.result) và assert cả message không
   liên quan không bị sửa.
+- Kiểm chứng thật: tải asset Android `v0.1.13`, chạy server tạm (cổng 8799,
+  `HARNESS_HOME` là bản copy) trỏ lại session cũ. Cùng `events.jsonl` đó, API
+  trả tool `status = "completed"`, content `harness-live-ok ... [exit 0]` — hết
+  kẹt running. Không đụng server thật đang chạy 0.1.12.
