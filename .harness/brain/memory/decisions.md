@@ -391,4 +391,9 @@
 - Kiểm chứng thật: tải asset Android `v0.1.13`, chạy server tạm (cổng 8799,
   `HARNESS_HOME` là bản copy) trỏ lại session cũ. Cùng `events.jsonl` đó, API
   trả tool `status = "completed"`, content `harness-live-ok ... [exit 0]` — hết
-  kẹt running. Không đụng server thật đang chạy 0.1.12.
+  kẹt running.
+- Đã cập nhật binary thật `/data/data/com.opencode.android/files/usr/bin/harness`
+  lên 0.1.13 (giữ `harness.0.1.12.bak` để rollback), restart server cổng 8787
+  (`setsid/nohup`, PPID 1) với đúng cờ `--web --no-auth`. Lượt thử mới trên
+  server thật: bash `echo live-013` → `status=completed`, output `live-013
+  [exit 0]`, lượt `succeeded`, không hỏi quyền. Đã xoá các session test.

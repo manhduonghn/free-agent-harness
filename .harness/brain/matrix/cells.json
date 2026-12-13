@@ -202,7 +202,7 @@
         "Đọc code: tool_parts.insert(call_id, parts.len()) rồi out.get_mut(index) → message user không có 'content' nên continue.",
         "Test cũ chỉ có assistant message nên parts.len()==0 trùng out index 0, pass nhầm."
       ],
-      "outcome": "Đã sửa ánh xạ và thêm test tái hiện; CI/Release 0.1.13 xanh. Chạy server tạm 0.1.13 trên bản copy HARNESS_HOME: cùng session cũ trả tool status=completed, content 'harness-live-ok [exit 0]'. Server thật 0.1.12 vẫn đang chạy, chờ người dùng xác nhận cập nhật."
+      "outcome": "Đã sửa ánh xạ và thêm test tái hiện; CI/Release 0.1.13 xanh. Server thật đã cập nhật binary 0.1.13 + restart cổng 8787 (PPID 1), giữ bản backup 0.1.12. Lượt thử mới: bash echo live-013 trả status=completed, output 'live-013 [exit 0]', outcome succeeded, không hỏi quyền; đã xoá session test."
     }
   ]
 }
