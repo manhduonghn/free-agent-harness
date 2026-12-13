@@ -565,7 +565,11 @@ impl ExecutionVerifier {
             }
         } else if name == "read" && ok {
             let path = self.workspace_relative(&path_of(args));
-            let has_content = !result.output.trim().is_empty();
+            // `read` file rỗng hoặc offset vượt EOF trả về câu thông báo thay
+            // cho nội dung. Nếu tính câu đó là bằng chứng thì model có thể
+            // "review" bằng `read` với offset bất kỳ mà không đọc gì.
+            let empty_notice = result.output.trim() == "(file rỗng hoặc offset vượt số dòng)";
+            let has_content = !empty_notice && !result.output.trim().is_empty();
             if has_content && self.changed.contains_key(&path) && self.step >= self.changed[&path] {
                 self.reviewed.insert(path);
             }
@@ -1796,6 +1800,30 @@ mod tests {
         empty.begin_step(2);
         empty.observe_tool("bash", &args(r#"{"command":"git diff"}"#), &ok(""));
         assert!(!empty.diff_reviewed(), "diff rỗng không chứng minh đã đọc");
+
+        // `read` offset vượt EOF trả về đúng câu thông báo này; không được
+        // tính là đã review nội dung.
+        let mut blank = ExecutionVerifier::new(&root, &config, "build");
+        blank.begin_turn("sửa file");
+        blank.begin_step(1);
+        blank.observe_tool(
+            "write",
+            &args(r#"{"path":"b.py","content":"y\n"}"#),
+            &ok("wrote"),
+        );
+        blank.begin_step(2);
+        blank.observe_tool(
+            "read",
+            &args(r#"{"path":"b.py","offset":999}"#),
+            &ok("(file rỗng hoặc offset vượt số dòng)\n"),
+        );
+        assert!(
+            !blank.diff_reviewed(),
+            "read rỗng/offset vượt không được tính là review"
+        );
+        blank.begin_step(3);
+        blank.observe_tool("read", &args(r#"{"path":"b.py"}"#), &ok("1: y"));
+        assert!(blank.diff_reviewed());
         let _ = fs::remove_dir_all(root);
     }
 
