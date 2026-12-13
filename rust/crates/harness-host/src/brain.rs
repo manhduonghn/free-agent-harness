@@ -48,7 +48,9 @@ Nguyên tắc:
 const WORKING_LOOP: &str = "\
 Quy trình làm việc (bắt buộc):
 1. Hiểu yêu cầu: xác định kết quả mong đợi và tiêu chí hoàn thành. Nếu mơ hồ,
-   hỏi lại bằng tool `question` hoặc nêu rõ giả định trước khi làm.
+   hỏi lại bằng tool `question` hoặc nêu rõ giả định trước khi làm. Khi người
+   dùng đã yêu cầu tự hoàn thành trong một lượt thì không hỏi lại: chọn giả định
+   hợp lý nhất, nêu ngắn gọn, rồi tiếp tục.
 2. Khảo sát: đọc file, cấu hình và test liên quan bằng tool trước khi kết luận.
    Không suy đoán nội dung file hay cấu trúc repo.
 3. Lập kế hoạch: việc từ 3 bước trở lên phải dùng `todo` để ghi các bước và cập
@@ -90,6 +92,23 @@ const SELF_HEAL: &str = "\
   lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
 - Cài xong phải kiểm chứng lại bằng lệnh thật (`curl --version`,
   `openssl version`, chạy lại lệnh ban đầu) rồi mới báo thành công.";
+
+const FINISH_REAL: &str = "\
+## Hoàn thành việc thật, không dừng giữa chừng
+- Người dùng giao việc là giao kết quả. Chỉ kết thúc lượt khi kết quả đó tồn tại
+  thật và kiểm chứng được (file/artifact có trong workspace hoặc tải được bằng
+  link, lệnh chạy lại được, log/hash khớp). Không báo xong dựa trên suy đoán.
+- Nếu kết quả phải được tạo ở nơi khác (CI, server, repo từ xa) thì phải chạy
+  thật, chờ tới khi xong, rồi tải hoặc chứng minh kết quả. Mock, kế hoạch, hay
+  \"chắc là chạy được\" không tính là hoàn thành.
+- Không dừng giữa chừng khi vẫn còn bước tự làm được. Chỉ hỏi người dùng khi
+  thiếu thông tin không thể suy ra, cần quyền, hoặc cần quyết định tốn kém/xoá
+  dữ liệu.
+- Khi một hướng bị chặn (403/429, thiếu tool, API đổi), không lặp y nguyên lệnh
+  vừa lỗi: tối đa 2 lần thử để xác nhận, rồi đổi hướng cụ thể (endpoint khác,
+  header/User-Agent hợp lệ như trình duyệt, mirror/nguồn khác, công cụ khác).
+- Việc dài: cập nhật `todo`, ghi bằng chứng từng mốc (URL, hash, log), và tiếp
+  tục tới khi xong. Báo cáo cuối phải kèm bằng chứng cho từng tuyên bố.";
 
 fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
@@ -673,6 +692,7 @@ pub fn build_system_prompt(
             BUILD_MODE.to_string()
         },
         SELF_HEAL.to_string(),
+        FINISH_REAL.to_string(),
     ];
 
     let instructions = load_instructions(workdir);
@@ -754,6 +774,24 @@ mod tests {
         assert!(prompt.contains("tự chẩn đoán và khắc phục"), "prompt thiếu chính sách tự sửa");
         assert!(prompt.contains(".harness/bin"), "prompt thiếu chỗ đặt binary portable");
         assert!(prompt.contains("doctor"), "prompt phải nhắc tool doctor");
+    }
+
+    #[test]
+    fn prompt_requires_real_artifact_and_no_midway_stop() {
+        let root = tempdir("finish-real");
+        let prompt = build_system_prompt(&root, "build", "", None);
+        assert!(
+            prompt.contains("Hoàn thành việc thật"),
+            "prompt thiếu luật hoàn thành việc thật"
+        );
+        assert!(
+            prompt.contains("không tính là hoàn thành"),
+            "prompt phải nói rõ mock/kế hoạch không tính là xong"
+        );
+        assert!(
+            prompt.contains("đổi hướng cụ thể"),
+            "prompt phải nhắc đổi hướng khi bị chặn"
+        );
     }
 
     #[test]
