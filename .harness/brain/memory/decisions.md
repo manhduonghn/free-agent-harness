@@ -603,3 +603,18 @@
 - Phát hiện phụ: APKMirror/APKPure chặn 403 (Cloudflare) từ IP điện thoại **và**
   GitHub runner khi dùng curl thường; `curl_cffi` Chrome trong CI trả 200.
   `cloudscraper` vẫn 403. Đây là bằng chứng để chọn hướng CI.
+
+## 2026-12-14 — Playwright trong CI tải được APK thật từ APKMirror
+- Probe workflow `probe/apk-download` (branch tạm, đã xoá sau khi ghi nhận):
+  Playwright + Chromium headless trên `ubuntu-latest` mở trang variant APKMirror,
+  chờ qua trang bình thường (không gặp "Just a moment" lần này), bấm link
+  `/download/?key=...` và bắt sự kiện download.
+- Bằng chứng: file `com.google.android.youtube_21.47.483-..._apkmirror.com.apk`,
+  `216916397` byte (khớp đúng dung lượng APKMirror ghi), magic `504b0304`
+  (ZIP/APK), URL cuối là `*.r2.cloudflarestorage.com/downloadprod/...`.
+- Kết luận: `curl_cffi` chỉ đôi lúc qua được HTML, không đủ cho luồng tải; trình
+  duyệt headless thật xử lý được JS challenge + nút tải động. Đây là năng lực
+  chung cần nhắc trong RESEARCH, không phải hướng dẫn riêng cho task.
+- 0.1.26: RESEARCH thêm mục JS challenge → Playwright/Selenium; PROVENANCE khóa
+  nguồn người dùng nêu (không đổi sang archive.org/mirror), bắt artifact do CI
+  của chính repo tạo và không commit file lớn.
