@@ -4082,7 +4082,7 @@ mod tests {
                     "Title: Tài liệu\n\nHướng dẫn thật.",
                 ),
                 (
-                    "blocked.test",
+                    "127.0.0.1",
                     403,
                     "text/html",
                     "<html><body>Forbidden</body></html>",
@@ -4094,7 +4094,7 @@ mod tests {
         tools.fetch_reader = Some("https://r.jina.ai/{url}".to_string());
         let result = tools.execute(
             "fetch",
-            &args(&[("url", s("https://blocked.test/docs"))]),
+            &args(&[("url", s("http://127.0.0.1:9/docs"))]),
         );
         assert!(result.ok, "{}", result.output);
         assert!(result.output.contains("đọc qua reader"), "{}", result.output);
@@ -4108,7 +4108,7 @@ mod tests {
             routes: vec![
                 ("r.jina.ai", 500, "text/plain", "reader hỏng"),
                 (
-                    "blocked.test",
+                    "127.0.0.1",
                     403,
                     "text/html",
                     "<html><body>Forbidden</body></html>",
@@ -4120,7 +4120,7 @@ mod tests {
         tools.fetch_reader = Some("https://r.jina.ai/{url}".to_string());
         let result = tools.execute(
             "fetch",
-            &args(&[("url", s("https://blocked.test/docs"))]),
+            &args(&[("url", s("http://127.0.0.1:9/docs"))]),
         );
         assert!(!result.ok);
         assert!(result.output.contains("HTTP 403"), "{}", result.output);
