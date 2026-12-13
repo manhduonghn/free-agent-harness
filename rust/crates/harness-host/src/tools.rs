@@ -150,6 +150,10 @@ pub struct ToolRuntime {
     read_files: BTreeMap<String, ReadStamp>,
     fs_snapshot: BTreeMap<String, FileStamp>,
     pending_fs_changes: Vec<String>,
+    /// Quyền đã được duyệt trong phiên: (action, scope).
+    approval_grants: BTreeSet<(String, String)>,
+    /// Cờ hủy từ phiên (Stop/interrupt). Tool đang chạy phải dừng sớm.
+    cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ToolRuntime {
@@ -326,6 +330,8 @@ impl ToolRuntime {
             read_files: BTreeMap::new(),
             fs_snapshot: BTreeMap::new(),
             pending_fs_changes: Vec::new(),
+            approval_grants: BTreeSet::new(),
+            cancel: None,
         };
         runtime.fs_snapshot = runtime.snapshot_fs();
         Ok(runtime)
@@ -351,6 +357,82 @@ impl ToolRuntime {
     ) {
         self.approval_mode = mode.to_string();
         self.approval_handler = handler;
+    }
+
+    /// Gắn cờ hủy để tool dài (bash/search/fetch) có thể dừng khi người dùng nhấn Stop.
+    pub fn set_cancel(&mut self, cancel: Arc<std::sync::atomic::AtomicBool>) {
+        self.cancel = Some(cancel);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+            .unwrap_or(false)
+    }
+
+    fn remember_approval(&mut self, action: &str, scope: &str) {
+        if !scope.is_empty() {
+            self.approval_grants
+                .insert((action.to_string(), scope.to_string()));
+        }
+    }
+
+    fn approval_scope(action: &str, args: &Json, detail: &str) -> String {
+        match action {
+            "write" => {
+                let path = args.get("path").and_then(Json::as_str).unwrap_or("");
+                format!("write:{path}")
+            }
+            "exec" => "exec:*".to_string(),
+            "network" => Self::network_scope(detail, args.get("url").and_then(Json::as_str)),
+            _ => action.to_string(),
+        }
+    }
+
+    fn network_scope(detail: &str, url: Option<&str>) -> String {
+        if detail.starts_with("search:") {
+            "network:search".to_string()
+        } else if detail.starts_with("fetch:") {
+            if let Some(url) = url {
+                let host = url_host(url).unwrap_or("web");
+                format!("network:host:{host}")
+            } else {
+                "network:fetch".to_string()
+            }
+        } else if let Some(label) = detail
+            .strip_prefix("bash ")
+            .and_then(|value| value.split(':').next())
+        {
+            format!("network:bash:{label}")
+        } else {
+            "network:*".to_string()
+        }
+    }
+
+    /// Scope dùng cho cơ chế nhớ quyền ở lớp serve (không có args đầy đủ).
+    pub fn approval_scope_public(action: &str, detail: &str) -> String {
+        match action {
+            "write" => {
+                // detail dạng "write path" hoặc "edit path"
+                let path = detail
+                    .split_once(' ')
+                    .map(|(_, p)| p)
+                    .unwrap_or(detail);
+                format!("write:{path}")
+            }
+            "exec" => "exec:*".to_string(),
+            "network" => {
+                if detail.starts_with("fetch:") {
+                    let raw = detail.trim_start_matches("fetch:").trim();
+                    let host = url_host(raw).unwrap_or("web");
+                    format!("network:host:{host}")
+                } else {
+                    Self::network_scope(detail, None)
+                }
+            }
+            _ => action.to_string(),
+        }
     }
 
     /// Gắn handler hỏi người dùng (tool `question`).
@@ -611,10 +693,11 @@ impl ToolRuntime {
             }
             _ => return None,
         };
+        let scope = Self::approval_scope(action, args, &detail);
+        if self.approval_mode == "plan" {
+            return Some(format!("mode=plan: không cho phép {name}"));
+        }
         let allowed = match self.approval_mode.as_str() {
-            "plan" => {
-                return Some(format!("mode=plan: không cho phép {name}"));
-            }
             // Chế độ cá nhân: không hỏi bất cứ quyền nào, kể cả mạng. Denylist
             // nguy hiểm (`rm -rf /`, `sudo`...) vẫn chặn cứng ở tầng tool.
             "yolo" => true,
@@ -625,19 +708,29 @@ impl ToolRuntime {
         if allowed {
             return None;
         }
-        match self.approval_handler.as_mut() {
-            Some(handler) => {
-                if handler(action, &detail) {
-                    None
-                } else {
-                    Some(format!("người dùng từ chối {action}"))
-                }
+        // Quyền đã duyệt trong phiên (đúng action+scope) thì không hỏi lại.
+        if self
+            .approval_grants
+            .contains(&(action.to_string(), scope.clone()))
+        {
+            return None;
+        }
+        let approved = match self.approval_handler.as_mut() {
+            Some(handler) => handler(action, &detail),
+            None => {
+                return Some(format!(
+                    "mode={} cần phê duyệt cho {action} ({detail}) nhưng không có kênh hỏi; \
+                     chạy lại với --yolo (không hỏi gì) hoặc dùng `harness serve` để duyệt",
+                    self.approval_mode
+                ));
             }
-            None => Some(format!(
-                "mode={} cần phê duyệt cho {action} ({detail}) nhưng không có kênh hỏi; \
-                 chạy lại với --yolo (không hỏi gì) hoặc dùng `harness serve` để duyệt",
-                self.approval_mode
-            )),
+        };
+        if approved {
+            // Người dùng đã đồng ý: nhớ theo phạm vi trong cùng phiên.
+            self.remember_approval(action, &scope);
+            None
+        } else {
+            Some(format!("người dùng từ chối {action}"))
         }
     }
 
@@ -1092,11 +1185,15 @@ impl ToolRuntime {
         let timeout_ms = optional_u64(args, "timeoutMs")
             .unwrap_or(self.timeout.as_millis() as u64)
             .clamp(1_000, self.max_timeout.as_millis() as u64);
+        if self.is_cancelled() {
+            return Err("đã bị hủy bởi người dùng".to_string());
+        }
         let (stdout, stderr, code, timed_out) = run_shell(
             command,
             &cwd,
             Duration::from_millis(timeout_ms),
             Some(&self.portable_bin()),
+            self.cancel.as_deref(),
         )?;
         let mut output = format_command_output(
             &stdout,
@@ -1153,16 +1250,40 @@ impl ToolRuntime {
         let plan = exec_plan(&path, interpreter, force_copy)?;
         let portable = self.portable_bin();
         let label = format!("{} {}", path.display(), extra.join(" "));
+        if self.is_cancelled() {
+            return Err("đã bị hủy bởi người dùng".to_string());
+        }
         let (stdout, stderr, code, timed_out) = match plan {
-            ExecPlan::Direct => run_program(&path, &extra, &cwd, timeout, Some(&portable))?,
+            ExecPlan::Direct => run_program(
+                &path,
+                &extra,
+                &cwd,
+                timeout,
+                Some(&portable),
+                self.cancel.as_deref(),
+            )?,
             ExecPlan::Interpreter { program, mut prefix } => {
                 prefix.push(path.to_string_lossy().into_owned());
                 prefix.extend(extra);
-                run_program(&program, &prefix, &cwd, timeout, Some(&portable))?
+                run_program(
+                    &program,
+                    &prefix,
+                    &cwd,
+                    timeout,
+                    Some(&portable),
+                    self.cancel.as_deref(),
+                )?
             }
             ExecPlan::Copy => {
                 let (tmp, dir) = copy_to_exec_tmp(&path)?;
-                let result = run_program(&tmp, &extra, &cwd, timeout, Some(&portable));
+                let result = run_program(
+                    &tmp,
+                    &extra,
+                    &cwd,
+                    timeout,
+                    Some(&portable),
+                    self.cancel.as_deref(),
+                );
                 let _ = fs::remove_dir_all(&dir);
                 result?
             }
@@ -1401,6 +1522,9 @@ impl ToolRuntime {
     }
 
     fn tool_search(&self, args: &Json) -> Result<String, String> {
+        if self.is_cancelled() {
+            return Err("đã bị hủy bởi người dùng".to_string());
+        }
         if !self.search_enabled {
             return Err(
                 "search bị tắt trong config ([tools.search] enabled = false)".to_string(),
@@ -1466,6 +1590,9 @@ impl ToolRuntime {
     }
 
     fn tool_fetch(&self, args: &Json) -> Result<String, String> {
+        if self.is_cancelled() {
+            return Err("đã bị hủy bởi người dùng".to_string());
+        }
         if !self.fetch_enabled {
             return Err(
                 "fetch bị tắt trong config ([tools.fetch] enabled = false)".to_string(),
@@ -2654,10 +2781,11 @@ fn run_shell(
     cwd: &Path,
     timeout: Duration,
     extra_path: Option<&Path>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut shell = shell_command(command);
     prepend_path(&mut shell, extra_path);
-    run_command(&mut shell, cwd, timeout, "shell")
+    run_command(&mut shell, cwd, timeout, "shell", cancel)
 }
 
 /// Thêm thư mục binary portable vào đầu PATH để model tự tải tool rồi dùng
@@ -2683,6 +2811,7 @@ fn run_program(
     cwd: &Path,
     timeout: Duration,
     extra_path: Option<&Path>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut command = Command::new(program);
     command.args(args);
@@ -2693,6 +2822,7 @@ fn run_program(
         cwd,
         timeout,
         &format!("file {}", program.display()),
+        cancel,
     )
 }
 
@@ -2701,6 +2831,7 @@ fn run_command(
     cwd: &Path,
     timeout: Duration,
     what: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<(String, String, Option<i32>, bool), String> {
     #[cfg(unix)]
     {
@@ -2728,8 +2859,19 @@ fn run_command(
 
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
+    let mut cancelled = false;
     let child_pid = child.id();
     let status = loop {
+        if cancel
+            .map(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
+            .unwrap_or(false)
+        {
+            let _ = child.kill();
+            #[cfg(unix)]
+            kill_process_group(child_pid);
+            cancelled = true;
+            break child.wait().ok();
+        }
         match child.try_wait().map_err(|err| err.to_string())? {
             Some(status) => break Some(status),
             None if Instant::now() >= deadline => {
@@ -2775,6 +2917,10 @@ fn run_command(
     if background_children {
         #[cfg(unix)]
         kill_process_group(child_pid);
+    }
+    if cancelled {
+        stderr_text.push_str("\n[cancelled by user]\n");
+        return Ok((stdout_text, stderr_text, Some(130), timed_out));
     }
     Ok((
         stdout_text,
@@ -3855,6 +4001,45 @@ mod tests {
     }
 
     #[test]
+    fn approval_granted_scope_is_reused_without_reasking() {
+        let mut tools = runtime("approval-grant");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&asked);
+        tools.set_approval(
+            "suggest",
+            Some(Box::new(move |_, _| {
+                counter.fetch_add(1, Ordering::Relaxed);
+                true
+            })),
+        );
+        let a = args(&[("path", s("a.txt")), ("content", s("x"))]);
+        let b = args(&[("path", s("b.txt")), ("content", s("x"))]);
+        let bash = args(&[("command", s("echo hi"))]);
+        let search = args(&[("query", s("rust"))]);
+
+        // Lần đầu: hỏi và được duyệt.
+        assert!(tools.check_approval("write", &a).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        // Cùng scope: không hỏi lại.
+        assert!(tools.check_approval("write", &a).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        // Scope khác (file khác) vẫn phải hỏi.
+        assert!(tools.check_approval("write", &b).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 2);
+        // Quyền write không mở khoá shell.
+        assert!(tools.check_approval("bash", &bash).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        // exec:* dùng chung cho mọi lệnh shell thường sau khi duyệt một lần.
+        assert!(tools.check_approval("bash", &bash).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
+        // search có scope mạng riêng: hỏi một lần rồi tái sử dụng.
+        assert!(tools.check_approval("search", &search).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 4);
+        assert!(tools.check_approval("search", &search).is_none());
+        assert_eq!(asked.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
     fn bash_network_false_returns_actionable_error() {
         let mut tools = runtime("network-off");
         tools.bash_network = false;
@@ -3883,6 +4068,33 @@ mod tests {
             started.elapsed().as_secs_f64()
         );
         assert!(result.output.contains("[exit 0]"), "{}", result.output);
+    }
+
+    #[test]
+    fn bash_cancel_kills_running_process() {
+        let mut tools = runtime("cancel-run");
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        tools.set_cancel(Arc::clone(&flag));
+        let trigger = Arc::clone(&flag);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let result = tools.execute(
+            "bash",
+            &args(&[
+                ("command", s("sleep 30")),
+                ("timeoutMs", Json::Num(60_000.0)),
+            ]),
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "hủy quá chậm: {}s",
+            started.elapsed().as_secs_f64()
+        );
+        assert!(result.output.contains("cancelled"), "{}", result.output);
+        assert!(result.output.contains("[exit 130]"), "{}", result.output);
     }
 
     #[cfg(unix)]

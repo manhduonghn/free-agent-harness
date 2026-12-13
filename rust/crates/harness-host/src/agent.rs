@@ -1066,6 +1066,8 @@ fn run_task_tool(
             Err(err) => return object(vec![("description", Json::Str(spec.description)), ("ok", Json::Bool(false)), ("error", Json::Str(err))]),
         };
         if cfg.agent == "plan" { tools.set_approval("plan", None); }
+        // Lưu ý: subagent dùng runtime riêng; cờ hủy được kiểm ở vòng lặp agent.
+        // (shell trong task sẽ dừng khi agent trả về giữa bước).
         let health = crate::health::HealthStore::new(Some(settings.health_path.clone()));
         let mut router = crate::router::Router::new(settings, catalog, health);
         let mut out = Vec::<u8>::new();

@@ -84,9 +84,11 @@ struct LiveSession {
     session: Arc<Session>,
     meta: Mutex<Meta>,
     pending: AtomicUsize,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     queue: Mutex<VecDeque<PromptJob>>,
     worker_running: AtomicBool,
+    /// Quyền đã duyệt trong phiên (action, scope) để không hỏi lại.
+    approval_grants: Mutex<std::collections::BTreeSet<(String, String)>>,
 }
 
 #[derive(Default)]
@@ -364,6 +366,7 @@ fn run_turn(state: &Arc<State>, live: &Arc<LiveSession>, session: &Session, job:
         let approval_state = Arc::clone(state);
         let approval_live = Arc::clone(live);
         tools.set_checkpoint(state.home.join("checkpoints"), session.id.clone());
+        tools.set_cancel(Arc::clone(&live.cancel));
         tools.set_approval(
             &approval,
             Some(Box::new(move |action: &str, detail: &str| {
@@ -628,16 +631,30 @@ impl State {
         detail: &str,
         cancel: &AtomicBool,
     ) -> bool {
+        let scope = crate::tools::ToolRuntime::approval_scope_public(action, detail);
+        let key = (action.to_string(), scope.clone());
+        {
+            let grants = live.approval_grants.lock().unwrap_or_else(|err| err.into_inner());
+            if grants.contains(&key) {
+                return true;
+            }
+        }
         let result = self.request(
             live,
             "approval",
             vec![
                 ("action", Json::Str(action.to_string())),
                 ("detail", Json::Str(detail.to_string())),
+                ("scope", Json::Str(scope.clone())),
             ],
             cancel,
         );
-        result.and_then(|value| value.as_bool()).unwrap_or(false)
+        let approved = result.and_then(|value| value.as_bool()).unwrap_or(false);
+        if approved {
+            let mut grants = live.approval_grants.lock().unwrap_or_else(|err| err.into_inner());
+            grants.insert(key);
+        }
+        approved
     }
 
     fn request_form(
@@ -800,9 +817,10 @@ impl State {
                 outcome: String::new(),
             }),
             pending: AtomicUsize::new(0),
-            cancel: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
             queue: Mutex::new(VecDeque::new()),
             worker_running: AtomicBool::new(false),
+            approval_grants: Mutex::new(std::collections::BTreeSet::new()),
         });
         self.records
             .lock()
@@ -1037,9 +1055,10 @@ fn load_state(
                     session: Arc::new(session),
                     meta: Mutex::new(meta),
                     pending: AtomicUsize::new(0),
-                    cancel: AtomicBool::new(false),
+                    cancel: Arc::new(AtomicBool::new(false)),
                     queue: Mutex::new(VecDeque::new()),
                     worker_running: AtomicBool::new(false),
+                    approval_grants: Mutex::new(std::collections::BTreeSet::new()),
                 }),
             );
         }

@@ -408,7 +408,16 @@ function messageRow(message) {
 }
 function toolCard(part) {
   const card = document.createElement("div");
-  const status = part.state && part.state.status || "running";
+  let status = part.state && part.state.status || "running";
+  // Nếu session không còn busy nhưng log bị thiếu tool.result (crash/mất SSE),
+  // không để spinner chạy vô hạn.
+  const sessionBusy = !!(
+    state.busy ||
+    state.current &&
+      state.current.time &&
+      state.current.time.busy
+  );
+  if (status === "running" && !sessionBusy) status = "interrupted";
   card.className = "tool";
   card.dataset.status = status;
   const meta = toolLabel(part.name, part.state && part.state.input);
@@ -429,7 +438,7 @@ function toolCard(part) {
   detail.title = meta.detail || "";
   const badge = document.createElement("span");
   badge.className = "badge";
-  badge.textContent = status === "completed" ? "xong" : status === "error" ? "l\u1ED7i" : "\u0111ang ch\u1EA1y";
+  badge.textContent = status === "completed" ? "xong" : status === "error" ? "l\u1ED7i" : status === "interrupted" ? "đã gián đoạn" : "\u0111ang ch\u1EA1y";
   head.append(icon, name, detail, badge);
   const body = document.createElement("div");
   body.className = "tool-body";
@@ -452,13 +461,19 @@ function toolCard(part) {
     p.style.cssText = "color:var(--muted);font-size:12.5px;padding:4px 0 2px";
     p.textContent = part.name === "bash" ? "L\u1EC7nh \u0111ang ch\u1EA1y\u2026 b\u1EA1n c\xF3 th\u1EC3 b\u1EA5m D\u1EEBng \u0111\u1EC3 ng\u1EAFt." : "\u0110ang th\u1EF1c hi\u1EC7n\u2026";
     body.appendChild(p);
+  } else if (status === "interrupted" && !output) {
+    body.appendChild(label("Tr\u1EA1ng th\xE1i"));
+    const p = document.createElement("div");
+    p.style.cssText = "color:var(--muted);font-size:12.5px;padding:4px 0 2px";
+    p.textContent = "Tool không có kết quả cuối (bị dừng/mất kết nối/timeout). Hãy chạy lại nếu cần.";
+    body.appendChild(p);
   }
   if (part.state && part.state.error && part.state.error.message) {
     body.appendChild(label("L\u1ED7i"));
     body.appendChild(preBlock(part.state.error.message));
   }
   head.addEventListener("click", () => card.classList.toggle("open"));
-  if (status === "error") card.classList.add("open");
+  if (status === "error" || status === "interrupted") card.classList.add("open");
   card.append(head, body);
   return card;
 }
