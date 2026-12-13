@@ -490,3 +490,30 @@
     outcome `succeeded`.
 - Hệ quả: reasoning đầy đủ vẫn còn 1 bản trong `assistant.reasoning`; delta
   trong log giờ là bản gộp ~4 KB. Chưa cắt tag stable 0.1.15.
+
+## 2026-12-13 — UI giải thích verify + chặn read rỗng (0.1.16 → 0.1.17)
+- Mục tiêu: người dùng thấy **vì sao** lượt bị dừng/chưa có bằng chứng, và
+  nhánh hết `max_repair_rounds` có e2e + live test.
+- 0.1.16:
+  - `/messages` gắn `verify {blocks, warnings, repair_rounds, can_complete,
+    verified}` vào row `idle` của lượt succeeded/verify; không gắn cho
+    cancel/max_steps.
+  - Web hiện hộp "Kiểm chứng: N chặn · M cảnh báo" (code + message).
+  - E2E agent: workspace test tạo `.git` rỗng để `diff_required()=true`, model
+    write rồi kết luận luôn → 3 lần chấm, 2 lần nhắc, `turn.aborted` reason
+    `verify`, không `turn.done`.
+- 0.1.17:
+  - Live 0.1.16 lộ lỗi: `read` file rỗng/offset vượt trả câu thông báo, verify
+    lại coi là đã đọc nội dung → model qua `diff_unreviewed` mà không review.
+  - Sửa: loại đúng câu "(file rỗng hoặc offset vượt số dòng)" khỏi bằng chứng.
+    File rỗng hợp lệ vẫn review được bằng `git add -N <file> && git diff`
+    (directive đã nêu sẵn phương án này).
+- Kiểm chứng:
+  - CI run 49078016292 fail vì test thiếu `.git`; sửa ở `5b9b251`, CI xanh.
+  - Tag `v0.1.16` rồi `v0.1.17`: CI + Release binaries success; asset Android
+    sha256 khớp (`96a3bf76…`, `4104534e…`); server 8787 health 0.1.17.
+  - Live abort `ses_600a69a933682181`: 3 lần chấm (repair 0/1/2) đều block
+    `diff_unreviewed`, `turn.aborted` reason `verify`, meta outcome `verify`,
+    row idle có `verify.blocks` + error; 78 event, 28 KB.
+- Hệ quả: UI/API đã đủ dữ liệu để giải thích verify; nhánh abort đã có cả
+  unit/e2e (CI) và live. Giữ session `ses_600a69a933682181` làm bằng chứng.

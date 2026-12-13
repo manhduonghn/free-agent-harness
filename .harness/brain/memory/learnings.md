@@ -311,3 +311,11 @@
 - Khi thêm test vào file lớn bằng edit, phải kiểm tra lại "neo" (dòng
   `#[test] fn ...`) còn nguyên; đã từng xoá mất khai báo hàm và CI báo
   `unexpected closing delimiter`.
+- Test verify phải tạo workspace **có `.git`** nếu muốn `diff_unreviewed`;
+  workspace tạm không git sẽ khiến `diff_required()=false` và test pass nhầm.
+- `read` trả câu "(file rỗng hoặc offset vượt số dòng)" cho cả file rỗng và
+  offset vượt EOF; không được coi output khác rỗng là bằng chứng đã đọc. File
+  rỗng hợp lệ nên review bằng `git add -N` + `git diff`.
+- Muốn ép agent abort verify trong live test: file rỗng bị `.gitignore` chặn
+  `git add -N`; `read` rỗng không tính, nên hết `max_repair_rounds` sẽ ra
+  `turn.aborted` reason `verify`.

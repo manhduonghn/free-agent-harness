@@ -156,8 +156,8 @@ theo **tuổi** và **kích thước**, không cắt theo vị trí.
 
 ### 4.6 Kết quả kiểm chứng trong context
 
-Execution Verification Engine (`harness/verify.py`) ghi event riêng thay vì tạo
-tool result giả:
+Execution Verification Engine (`rust/crates/harness-host/src/verify.rs`) ghi event
+riêng thay vì tạo tool result giả:
 
 - `verify.directive` được `Session.messages()` chuyển thành message `user` để
   model thấy nhắc nhở ở lượt kế tiếp.
@@ -165,6 +165,12 @@ tool result giả:
   `role=tool` mồ côi vào lịch sử.
 - `verify.issue`, `verify.checked`, `verify.completed` phục vụ telemetry/UI và
   quyết định `verified` trong `TurnResult`.
+- Hết `max_repair_rounds` mà vẫn còn block: ghi `turn.aborted` với
+  `reason=verify`, outcome `verify`, **không** ghi `turn.done`.
+- Row `idle` trong `/messages` mang `verify {blocks, warnings, repair_rounds,
+  can_complete, verified}` để UI giải thích lượt dừng/chưa có bằng chứng.
+- `read` file rỗng hoặc offset vượt EOF không tính là đã review nội dung; file
+  rỗng hợp lệ dùng `git add -N` + `git diff`.
 
 ---
 
