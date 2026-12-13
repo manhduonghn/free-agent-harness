@@ -18,13 +18,14 @@
 #   -h, --help        trợ giúp
 #
 # Biến môi trường tương đương: HARNESS_INSTALL_DIR, HARNESS_VERSION,
-# HARNESS_NO_START=1, HARNESS_WITH_DEPS=1, HARNESS_PORT (port khi tự chạy),
-# HARNESS_REPO.
+# HARNESS_CONFIG_HOME, HARNESS_NO_START=1, HARNESS_WITH_DEPS=1, HARNESS_PORT
+# (port khi tự chạy), HARNESS_REPO.
 
 set -euo pipefail
 
 REPO="${HARNESS_REPO:-manhduonghn/free-agent-harness}"
 VERSION="${HARNESS_VERSION:-}"
+STABLE=0
 INSTALL_DIR="${HARNESS_INSTALL_DIR:-}"
 PORT="${HARNESS_PORT:-}"
 ROOT=""
@@ -67,15 +68,19 @@ usage() {
 Cài harness (Android/Termux, Linux x86_64/arm64).
 
 Dùng:
-  install.sh [--no-start] [--with-deps] [--dir DIR] [--workspace DIR] [--version TAG]
+  install.sh [--no-start] [--with-deps] [--dir DIR] [--workspace DIR] [--version TAG] [--stable]
 
   --no-start        chỉ cài binary, không chạy server
   --with-deps       cài thêm thư viện/công cụ runtime (git, curl, openssl, CA, tar, unzip)
   --dir DIR         thư mục cài (mặc định $PREFIX/bin, /usr/local/bin, ~/.local/bin)
   --workspace DIR   workspace cho server (mặc định thư mục hiện tại)
   --root DIR        tương đương --workspace (giữ để tương thích)
-  --version TAG     bản cụ thể, ví dụ v0.1.11
+  --version TAG     bản cụ thể, ví dụ v0.1.11 hoặc pre-release
+  --stable          chỉ lấy bản stable mới nhất (bỏ qua pre-release của main)
   -h, --help        trợ giúp
+
+Mặc định script lấy bản mới nhất có asset cho nền tảng hiện tại, bao gồm cả
+rolling pre-release của `main`, để người dùng nhận ngay các fix mới.
 
 Ví dụ trên Termux/Android:
   curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
@@ -115,6 +120,9 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || die "--version cần giá trị"
             VERSION="$2"
             shift
+            ;;
+        --stable)
+            STABLE=1
             ;;
         -h | --help)
             usage
@@ -317,15 +325,26 @@ fetch_stdout() { # url
     fi
 }
 
-resolve_version() {
-    if [ -n "$VERSION" ]; then
-        case "$VERSION" in
-            v*) ;;
-            [0-9]*) VERSION="v$VERSION" ;;
-        esac
-        printf '%s' "$VERSION"
-        return 0
-    fi
+# Tag mới nhất (gồm cả pre-release) có asset cho nền tảng hiện tại.
+# GitHub `/releases/latest` bỏ qua pre-release, nên bản cài mặc định trước đây
+# kẹt ở stable cũ (v0.1.11) dù `main` đã có fix. API `/releases` trả về cả
+# pre-release, sắp xếp mới nhất trước.
+newest_release_tag() {
+    local body=""
+    body="$(fetch_stdout "https://api.github.com/repos/$REPO/releases?per_page=30" 2>/dev/null || true)"
+    [ -n "$body" ] || return 1
+    printf '%s\n' "$body" | awk -v want="\"harness-host-$asset.tar.gz\"" '
+        /"tag_name"[[:space:]]*:/ {
+            line=$0
+            sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", line)
+            sub(/".*/, "", line)
+            tag=line
+        }
+        index($0, want) > 0 && tag != "" { print tag; exit }
+    '
+}
+
+stable_release_tag() {
     local tag=""
     if [ "$DL" != wget ]; then
         local redirect=""
@@ -346,6 +365,26 @@ resolve_version() {
         return 1
     fi
     printf '%s' "$tag"
+}
+
+resolve_version() {
+    if [ -n "$VERSION" ]; then
+        case "$VERSION" in
+            v*) ;;
+            [0-9]*) VERSION="v$VERSION" ;;
+        esac
+        printf '%s' "$VERSION"
+        return 0
+    fi
+    if [ "$STABLE" != "1" ]; then
+        local newest=""
+        newest="$(newest_release_tag || true)"
+        if [ -n "$newest" ]; then
+            printf '%s' "$newest"
+            return 0
+        fi
+    fi
+    stable_release_tag
 }
 
 # -- tải + xác minh -----------------------------------------------------
@@ -450,6 +489,37 @@ ln -sf "harness" "$compat" 2>/dev/null || cp "$target" "$compat"
 
 installed_version="$("$target" --version 2>/dev/null || true)"
 ok "Đã cài ${installed_version:-harness} vào $target"
+
+# -- cấu hình mặc định --------------------------------------------------
+# Binary không nhúng config. Thiếu `harness.toml`, host rơi về mặc định
+# `approval = "suggest"` và hỏi quyền ở mọi lệnh ghi/chạy — đúng triệu chứng
+# "hỏi quyền lặp lại". Chỉ ghi file khi người dùng chưa có để không đè cấu hình.
+config_home="${HARNESS_CONFIG_HOME:-}"
+if [ -z "$config_home" ]; then
+    if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+        config_home="$XDG_CONFIG_HOME/free-harness"
+    elif [ -n "${HOME:-}" ]; then
+        config_home="$HOME/.config/free-harness"
+    else
+        config_home="."
+    fi
+fi
+mkdir -p "$config_home" 2>/dev/null || true
+for name in harness.toml providers.toml; do
+    dest="$config_home/$name"
+    if [ -f "$dest" ]; then
+        continue
+    fi
+    staged_cfg="$dest.tmp.$$"
+    if fetch_file "https://raw.githubusercontent.com/$REPO/$tag/config/$name" "$staged_cfg" 2>/dev/null \
+        || fetch_file "https://raw.githubusercontent.com/$REPO/main/config/$name" "$staged_cfg" 2>/dev/null; then
+        mv -f "$staged_cfg" "$dest"
+        ok "Đã cài cấu hình mặc định: $dest"
+    else
+        rm -f "$staged_cfg" 2>/dev/null || true
+        warn "không tải được config/$name; harness dùng giá trị mặc định"
+    fi
+done
 
 case ":${PATH:-}:" in
     *":$install_dir:"*) ;;

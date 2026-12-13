@@ -4040,6 +4040,30 @@ mod tests {
     }
 
     #[test]
+    fn approval_scope_matches_serve_public_scope() {
+        // Nếu hai bên tính scope khác nhau, quyền đã duyệt ở lớp serve sẽ
+        // không khớp với ToolRuntime và người dùng bị hỏi lại liên tục.
+        let write = args(&[("path", s("src/main.rs"))]);
+        let bash = args(&[("command", s("echo hi"))]);
+        let net_bash = args(&[("command", s("curl https://a.test/x"))]);
+        let search = args(&[("query", s("rust"))]);
+        let fetch = args(&[("url", s("https://a.test/x"))]);
+        for (action, payload, detail) in [
+            ("write", &write, "write src/main.rs".to_string()),
+            ("exec", &bash, "echo hi".to_string()),
+            ("network", &net_bash, "bash curl: curl https://a.test/x".to_string()),
+            ("network", &search, "search: rust".to_string()),
+            ("network", &fetch, "fetch: https://a.test/x".to_string()),
+        ] {
+            assert_eq!(
+                ToolRuntime::approval_scope(action, payload, &detail),
+                ToolRuntime::approval_scope_public(action, &detail),
+                "{action} / {detail}"
+            );
+        }
+    }
+
+    #[test]
     fn bash_network_false_returns_actionable_error() {
         let mut tools = runtime("network-off");
         tools.bash_network = false;

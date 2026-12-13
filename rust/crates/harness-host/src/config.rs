@@ -276,7 +276,74 @@ impl Settings {
 
 pub const APPROVAL_MODES: &[&str] = &["plan", "suggest", "auto-edit", "full-auto", "yolo"];
 
-/// Đường dẫn `config/harness.toml`: `HARNESS_CONFIG` hoặc tìm ngược từ cwd.
+fn config_home_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(value) = env::var("XDG_CONFIG_HOME") {
+        let value = value.trim();
+        if !value.is_empty() {
+            out.push(Path::new(value).join("free-harness"));
+        }
+    }
+    if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
+        let home = home.trim();
+        if !home.is_empty() {
+            out.push(Path::new(home).join(".config").join("free-harness"));
+        }
+    }
+    out
+}
+
+/// Các vị trí có thể chứa file cấu hình, theo thứ tự ưu tiên.
+///
+/// Trước đây chỉ tìm ngược từ cwd, nên binary đã cài (chạy `harness serve -C
+/// /du-an` từ `$HOME`) không thấy `config/harness.toml` và rơi về mặc định
+/// `approval = "suggest"` — mọi thao tác ghi/chạy đều hỏi lại. Bổ sung các vị
+/// trí ổn định: cạnh binary, `$HARNESS_HOME/config`, `~/.config/free-harness`.
+fn config_search_paths(file_name: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    // Layout repo: tìm ngược từ cwd để bản chạy trong source vẫn thắng.
+    if let Ok(mut dir) = env::current_dir() {
+        loop {
+            out.push(dir.join("config").join(file_name));
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    // Layout cài đặt: <bin>/config, <bin>/../config, <bin>/../../config.
+    if let Ok(exe) = env::current_exe() {
+        if let Some(mut dir) = exe.parent() {
+            for _ in 0..3 {
+                out.push(dir.join("config").join(file_name));
+                if !dir.pop() {
+                    break;
+                }
+            }
+        }
+    }
+    // $HARNESS_HOME (dữ liệu) và ~/.config/free-harness (cấu hình người dùng).
+    let data_home = env::var("HARNESS_HOME")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| default_home().ok());
+    if let Some(home) = data_home {
+        out.push(home.join("config").join(file_name));
+        out.push(home.join(file_name));
+    }
+    for base in config_home_candidates() {
+        out.push(base.join(file_name));
+        out.push(base.join("config").join(file_name));
+    }
+    out
+}
+
+fn first_existing(paths: Vec<PathBuf>) -> Option<PathBuf> {
+    paths.into_iter().find(|path| path.is_file())
+}
+
+/// Đường dẫn `config/harness.toml`: `HARNESS_CONFIG` hoặc vị trí chuẩn.
 pub fn harness_config_path() -> Option<PathBuf> {
     if let Ok(value) = env::var("HARNESS_CONFIG") {
         let value = value.trim();
@@ -284,16 +351,7 @@ pub fn harness_config_path() -> Option<PathBuf> {
             return Some(PathBuf::from(value));
         }
     }
-    let mut dir = env::current_dir().ok()?;
-    loop {
-        let candidate = dir.join("config").join("harness.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
+    first_existing(config_search_paths("harness.toml"))
 }
 
 /// Đọc `config/harness.toml`; file thiếu/hỏng trả bảng rỗng để host vẫn chạy.
@@ -307,7 +365,7 @@ pub fn load_harness_table() -> Table {
     toml_lite::parse(&text).unwrap_or_default()
 }
 
-/// Đường dẫn `config/providers.toml`: `HARNESS_PROVIDERS` hoặc tìm ngược từ cwd.
+/// Đường dẫn `config/providers.toml`: `HARNESS_PROVIDERS` hoặc vị trí chuẩn.
 pub fn providers_config_path() -> Option<PathBuf> {
     if let Ok(value) = env::var("HARNESS_PROVIDERS") {
         let value = value.trim();
@@ -315,16 +373,7 @@ pub fn providers_config_path() -> Option<PathBuf> {
             return Some(PathBuf::from(value));
         }
     }
-    let mut dir = env::current_dir().ok()?;
-    loop {
-        let candidate = dir.join("config").join("providers.toml");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            return None;
-        }
-    }
+    first_existing(config_search_paths("providers.toml"))
 }
 
 fn parse_providers_toml(text: &str) -> Result<Catalog, String> {
@@ -866,5 +915,37 @@ mod tests {
             .models
             .iter()
             .all(|model| is_free_model(&model.id)));
+    }
+
+    #[test]
+    fn first_existing_config_wins_over_missing_candidates() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness-config-first-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("harness.toml");
+        fs::write(&present, "[permissions]\nmode = \"yolo\"\n").unwrap();
+        let missing = dir.join("missing.toml");
+        assert_eq!(first_existing(vec![missing, present.clone()]), Some(present));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_env_config_path_is_honoured() {
+        let dir = std::env::temp_dir().join(format!(
+            "harness-config-env-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("custom.toml");
+        fs::write(&path, "[permissions]\nmode = \"yolo\"\n").unwrap();
+        // Chỉ đặt biến trong thời gian ngắn; các test khác không đọc HARNESS_CONFIG.
+        std::env::set_var("HARNESS_CONFIG", &path);
+        assert_eq!(harness_config_path(), Some(path));
+        std::env::remove_var("HARNESS_CONFIG");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

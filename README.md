@@ -51,8 +51,10 @@ cấp API ổn định để viết chat app native trong môi trường Android
 curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main/install.sh | bash
 ```
 
-Script tải binary mới nhất từ Releases, kiểm tra SHA256, cài lệnh `harness` vào
-`$PREFIX/bin` (Termux) hoặc `~/.local/bin` (Linux), rồi mở web UI tại thư mục hiện tại.
+Script tải binary mới nhất từ Releases (ưu tiên cả rolling pre-release của
+`main` để nhận fix mới), kiểm tra SHA256, cài lệnh `harness` vào
+`$PREFIX/bin` (Termux) hoặc `~/.local/bin` (Linux), cài `config/harness.toml`
+mặc định vào `~/.config/free-harness/` nếu chưa có, rồi mở web UI tại thư mục hiện tại.
 Mở dòng `link` in ra (dạng `http://127.0.0.1:8787/?token=...`) là vào thẳng UI (không bị trình duyệt hỏi mật khẩu).
 
 Gói release gồm binary `harness-host` (single binary).
@@ -128,7 +130,8 @@ curl -fsSL https://raw.githubusercontent.com/manhduonghn/free-agent-harness/main
   | bash -s -- --version pre-release
 ```
 
-Bản stable mới nhất vẫn cài bằng lệnh không có `--version` (ví dụ hiện tại `v0.1.11`).
+Mặc định `install.sh` đã chọn bản mới nhất (kể cả pre-release) có asset cho
+nền tảng hiện tại. Nếu chỉ muốn bản stable mới nhất, thêm `--stable`.
 
 CLI:
 

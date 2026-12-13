@@ -160,6 +160,21 @@
         "Test bash_cancel_kills_running_process xác nhận sleep 30 bị dừng <10s với exit 130."
       ],
       "outcome": "Commit 5f19cc9 trên main; cả CI và Release xanh. Grant chỉ trong bộ nhớ phiên; search/fetch chỉ kiểm hủy trước khi chạy."
+    },
+    {
+      "id": "cell-2026-12-13-002",
+      "created_at": "2026-12-13",
+      "problem": "Fix ở 5f19cc9 đã xanh CI nhưng người dùng vẫn thấy hỏi quyền lặp lại và tool treo; nghi ngờ bản đang chạy không chứa fix.",
+      "hypothesis": "Installer mặc định lấy /releases/latest (bỏ qua pre-release) nên tải v0.1.11 trước fix; đồng thời không cài config và config discovery phụ thuộc cwd nên rơi về approval=suggest.",
+      "action": "install.sh chọn bản mới nhất kể cả pre-release (có --stable), cài config mặc định vào ~/.config/free-harness nếu thiếu; config.rs tìm thêm cạnh binary/$HARNESS_HOME/~/.config; bump 0.1.12; thêm test scope khớp và test config path.",
+      "evidence": [
+        "git merge-base --is-ancestor 5f19cc9 v0.1.11 trả NO; v0.1.11 = f4eb3b0.",
+        "gh release list cho thấy latest = v0.1.11, còn fix chỉ nằm ở rolling pre-release.",
+        "install.sh chỉ cp binary vào $install_dir; không có config/ trong gói release.",
+        "harness_config_path cũ chỉ duyệt cwd; Settings::from_env mặc định approval=suggest khi thiếu config.",
+        "bash -n install.sh sạch; chưa chạy được cargo test trên máy Android này nên chờ CI."
+      ],
+      "outcome": "Đã sửa installer + config discovery + version 0.1.12; chờ CI/Release xác nhận và người dùng cài lại để nhận fix."
     }
   ]
 }

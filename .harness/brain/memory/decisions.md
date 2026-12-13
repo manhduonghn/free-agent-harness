@@ -335,3 +335,26 @@
   `bash_cancel_kills_running_process`.
 - Đánh đổi: grant chỉ sống trong phiên và trong bộ nhớ; khởi động lại vẫn hỏi lại
   (an toàn hơn). Search/fetch không bị ngắt giữa request.
+
+## 2026-12-13 — Fix không tới tay người dùng: installer lấy stable cũ, thiếu config
+
+- Vấn đề: các fix ở `5f19cc9` đã xanh CI nhưng người dùng vẫn thấy hỏi quyền lặp
+  lại và tool treo. Truy vết: `install.sh` mặc định đọc `/releases/latest`, mà
+  GitHub bỏ qua pre-release; `latest` vẫn là `v0.1.11` (`f4eb3b0`, **trước** fix).
+  Ngoài ra installer chỉ cài binary, không cài `config/`, và `harness_config_path`
+  chỉ tìm ngược từ cwd → chạy `harness serve -C /du-an` từ `$HOME` không thấy
+  `config/harness.toml`, rơi về `approval = "suggest"` (hỏi mọi lệnh).
+- Quyết định:
+  - `install.sh` mặc định chọn bản mới nhất **kể cả pre-release** có asset đúng
+    nền tảng; thêm `--stable` để chỉ lấy stable. Vẫn cho `--version TAG`.
+  - Installer tải `config/harness.toml` + `config/providers.toml` vào
+    `$HARNESS_CONFIG_HOME` / `$XDG_CONFIG_HOME/free-harness` / `~/.config/free-harness`
+    nếu chưa có (không đè cấu hình người dùng).
+  - `config_search_paths` tìm thêm cạnh binary, `$HARNESS_HOME/config`,
+    `~/.config/free-harness` sau khi đã thử layout repo từ cwd.
+  - Bump `0.1.12` và cắt release stable để `/releases/latest` chứa fix.
+- Kiểm chứng: test `approval_scope_matches_serve_public_scope` (chống lệch scope
+  gây hỏi lại), `first_existing_config_wins_over_missing_candidates`,
+  `explicit_env_config_path_is_honoured`; CI sẽ chạy `cargo test --workspace`.
+- Đánh đổi: mặc định cài pre-release (main) có thể mới hơn stable; ai cần ổn định
+  dùng `--stable` hoặc ghim `--version`.

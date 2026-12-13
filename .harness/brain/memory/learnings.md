@@ -258,3 +258,14 @@
   "đã gián đoạn" để người dùng biết chạy lại.
 - Trong môi trường OpenCode Android không có `cargo`/`node`; có thể push để CI
   (`cargo test --workspace`, `node --check web/app.js`) kiểm chứng thay.
+- "Đã fix trên main" ≠ "người dùng đã có fix": `/releases/latest` của GitHub bỏ
+  qua pre-release, nên installer mặc định vẫn tải stable cũ. Luôn kiểm tra asset
+  thực tế người dùng tải (`gh release list`, `git merge-base --is-ancestor`).
+- Binary tách rời config: cài mà không cài `config/` thì host rơi về
+  `approval=suggest`. Tìm config không được chỉ dựa vào cwd; phải thử cạnh binary,
+  `$HARNESS_HOME/config`, `~/.config/free-harness`.
+- Hai nơi tính approval scope (`ToolRuntime` và lớp serve) phải cho cùng kết quả;
+  lệch một ký tự là grant không khớp và người dùng bị hỏi lại. Khóa bằng test.
+- Khi báo lỗi "tool treo", phân biệt: (a) tool thật sự chạy lâu, (b) chờ approval
+  tới 300s, (c) binary cũ chưa có cancel/process-group. Kiểm tra version + config
+  trước khi sửa thêm code.
