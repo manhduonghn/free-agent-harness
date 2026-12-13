@@ -542,3 +542,43 @@
   JDK 21 + build/download thật trên runner.
 - Hệ quả: giữ session và repo làm bằng chứng; ghi rõ giới hạn trong báo cáo,
   không tuyên bố "đã vá được YouTube" khi chưa chạy thật.
+
+## 2026-12-13 — Xác nhận script Morphe vá YouTube thật bằng CI (0.1.17)
+- Mục tiêu: không dừng ở mock; bắt agent nâng repo lên patch thật bằng JDK 21,
+  `morphe-desktop` v2.7.0 và `patches-2.5.0.mpp` trên YouTube 21.35.448.
+- Cách chạy: tiếp tục session `ses_d80145bc46f8cb09` với 2 prompt nhỏ:
+  - Prompt 6: viết lại `morphe-patch.sh` để tải/cache jar + mpp, thêm job
+    `real-patch` (Temurin 21, tải APK stock, chạy patch, verify ZIP/manifest,
+    upload artifact), giữ job mock cũ.
+  - Prompt 7: sửa smoke test mock cho khớp script mới (cache giả, `java` giả
+    trả version 21, tạo output APK), giữ nguyên real-patch, push và watch CI.
+- Kết quả:
+  - Run `49106800299` success cả `build` và `real-patch`, headSha `5df29cb`,
+    tổng 1m1s.
+  - Log thật: `Applying 130 patches`, `Changed 1462 of 66501 classes`,
+    `Wrote 4 dex files`, `Patching took 14.1 seconds`.
+  - `patched.apk` 213M, sha256
+    `ca2898a4d19171acd8002b0586dcaea53efe761d26c938341d8aec51631493dc`,
+    ZIP OK, `AndroidManifest.xml` FOUND; artifact `patched-youtube-apk`
+    id `16673740006`.
+  - Job `build`: 5 smoke test đều xanh; mock chỉ dùng cho test nhanh, không
+    tham gia job real-patch.
+- Sự cố: lượt 7 chạm `max_wall_time_s=1800` ngay sau khi CI xanh, nên
+  `turn.aborted` reason `max_wall_time` trước khi agent kịp báo cáo cuối.
+  Prompt 8 ngắn đọc lại log và kết thúc `turn.done` bình thường, không mất
+  trạng thái/commit.
+- Kết luận: harness 0.1.17 đã làm ra script vá YouTube thật và có bằng chứng
+  CI thật; **không sửa code harness, không bump version**. Giới hạn còn lại:
+  chưa cài/chạy `patched.apk` trên thiết bị Android, và turn debug dài nên
+  chia nhỏ hoặc tăng ngân sách thời gian nếu muốn agent tự báo cáo trong cùng
+  lượt.
+- Đối chiếu độc lập (tải lại artifact + stock APK, không tin trạng thái job):
+  - `patched-artifact.zip` sha256 `69269732...` khớp log CI; giải nén được
+    `patched.apk` sha256 `ca2898a4...` khớp log.
+  - `youtube-stock.apk` 203.387.308 byte, sha256 `c50a1b38...` khớp bản CI đã
+    tải.
+  - `patched.apk` ZIP OK; dex 8 → 15; entry 16.946 → 18.232; `resources.arsc`
+    20.579.064 → 22.337.812; `AndroidManifest.xml` 102.040 → 106.376; có
+    nhiều entry `res/.../morphe_*` và `assets/morphe/strings/*.json`.
+  - Kết luận: artifact CI là APK đã vá thật, không phải mock; vẫn chưa xác
+    nhận runtime trên Android.

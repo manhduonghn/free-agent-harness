@@ -273,6 +273,22 @@
         "Agent tự báo rõ chưa xác nhận build JDK/Android SDK/Morphe thật; CI chỉ chạy mock. Kiểm tra upstream: morphe-cli redirect sang morphe-desktop, Java 21, patches .mpp."
       ],
       "outcome": "Harness hoàn thành tác vụ thật; không phát hiện lỗi code mới nên giữ 0.1.17. Giới hạn còn lại: CI xanh chỉ là mock, chưa build/patch thật; muốn xác nhận phải thêm job JDK 21 với morphe-desktop/mpp trên runner."
+    },
+    {
+      "id": "cell-2026-12-13-010",
+      "created_at": "2026-12-13",
+      "problem": "CI của repo Morphe mới chỉ mock, chưa chứng minh script vá được YouTube thật. Cần bắt harness agent nâng workflow lên build/patch thật bằng JDK 21, morphe-desktop và patches .mpp, rồi tự theo dõi CI tới xanh.",
+      "hypothesis": "Nếu agent được cung cấp đúng URL release và APK stock, nó có thể sửa script/workflow, push, đọc log CI thật và tự sửa các lỗi smoke test mà không cần mock trong job real-patch.",
+      "action": "Hai prompt nhỏ trong session ses_d80145bc46f8cb09: (1) viết lại morphe-patch.sh tải/cache jar+mpp, thêm job real-patch JDK 21 tải YouTube 21.35.448 và upload patched.apk; (2) sửa smoke test mock cho khớp script mới, giữ nguyên job real-patch, push và watch CI.",
+      "evidence": [
+        "Run 49106800299 (headSha 5df29cb) success cả job build và real-patch trong 1m1s.",
+        "real-patch: Temurin JDK 21.0.13, tải youtube-stock.apk 194M sha256 c50a1b38..., morphe-desktop-2.7.0-all.jar 47.79M, patches-2.5.0.mpp 20.57M; log 'Applying 130 patches', 'Changed 1462 of 66501 classes', 'Wrote 4 dex files', 'Patching took 14.1 seconds'.",
+        "Verify step: patched.apk 213M, sha256 ca2898a4d19171acd8002b0586dcaea53efe761d26c938341d8aec51631493dc, ZIP structure OK, AndroidManifest.xml FOUND; artifact patched-youtube-apk id 16673740006.",
+        "build job: 5 smoke test (missing input, custom --out, default --out, --out=value, multiple options) đều success; mock chỉ dùng cho unit smoke, không dùng trong real-patch.",
+        "Lượt 7 turn.aborted reason max_wall_time ở 30 phút, ngay sau khi CI đã xanh; prompt 8 ngắn đọc lại log và kết thúc turn.done với summary, chứng minh session không mất trạng thái.",
+        "Repo manhduonghn/harness-live-youtube-morphe-0117 HEAD 5df29cb; working tree sạch; các commit sửa CI: 4cdf958, 111ecd8, 29aa1d8, a3e8c5c, 5df29cb."
+      ],
+      "outcome": "Harness đã tạo script vá YouTube thật và chứng minh bằng CI thật, không phải mock. Không sửa code harness lần này. Giới hạn còn lại: chưa cài/chạy patched.apk trên thiết bị Android, và turn debug dài có thể chạm max_wall_time_s=1800 trước khi kịp báo cáo cuối."
     }
   ]
 }

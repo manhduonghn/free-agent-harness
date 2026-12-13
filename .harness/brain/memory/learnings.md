@@ -331,3 +331,23 @@
   tiếp tục được trên workspace cũ, nên không cần rollback hay chạy lại từ đầu.
 - Verify `diff_unreviewed` + directive hoạt động đúng trên repo thật nhiều
   commit: agent tự `git diff`/`read` rồi qua với `repair_rounds=1`.
+- CI thật là bằng chứng mạnh hơn mock: job `real-patch` tải YouTube
+  21.35.448, chạy `morphe-desktop` 2.7.0 + patches 2.5.0 trên JDK 21 và tạo
+  `patched.apk` 213M; log ghi 130 patch, 1462/66501 class đổi, ZIP/manifest
+  hợp lệ. Mock chỉ nên giữ cho smoke test tham số, không được thay job thật.
+- Agent có thể tự sửa smoke test khi script đổi hợp đồng (cache jar/mpp,
+  kiểm tra Java 21, output APK), nhưng cần chỉ rõ log đỏ và yêu cầu giữ job
+  thật; nếu chỉ nói "I'll fix" thì phải kiểm tra nó có thực sự sửa/push không.
+- `max_wall_time_s=1800` có thể cắt lượt debug CI dài **ngay sau khi CI xanh**
+  nhưng trước khi model kịp trả lời cuối. Với việc nhiều vòng CI, nên chia
+  prompt theo mốc hoặc tăng ngân sách; một prompt ngắn sau đó vẫn đọc lại
+  log/run cũ và kết thúc sạch.
+- Artifact GitHub Actions có thể tải lại bằng `gh api .../artifacts/<id>/zip`;
+  nên đối chiếu sha256 trong log CI với file thật, không chỉ tin trạng thái
+  job xanh.
+- Báo cáo của model có thể làm tròn ("100+ patches") dù log ghi 130; khi cần
+  con số chính xác phải đếm từ log (`rg -c 'INFO: Applied:'`).
+- Phải đối chiếu artifact CI bằng dữ liệu độc lập: tải lại
+  `gh api .../artifacts/<id>/zip`, kiểm sha256 với log, `unzip -t`, rồi so
+  dex/entry/resources với APK stock. Bản Morphe thật cho thấy dex 8 → 15,
+  entry 16.946 → 18.232 và nhiều `res/.../morphe_*`, khác hẳn một file mock.
