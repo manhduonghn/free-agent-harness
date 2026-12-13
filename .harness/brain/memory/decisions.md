@@ -582,3 +582,7 @@
     nhiều entry `res/.../morphe_*` và `assets/morphe/strings/*.json`.
   - Kết luận: artifact CI là APK đã vá thật, không phải mock; vẫn chưa xác
     nhận runtime trên Android.
+- Prompt 9 sau đó sửa `README.md` cho khớp hành vi thật (Java 21, tải/cache
+  jar+mpp, biến môi trường, mô tả job mock vs real-patch). Repo live hiện
+  HEAD `fc00c11`, run `49107990031` success cả `build` và `real-patch`.
+  Không sửa `morphe-patch.sh` hay workflow.
