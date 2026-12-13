@@ -184,8 +184,7 @@ impl Session {
         Ok(())
     }
 
-    /// Ghi nốt delta đang gộp (dùng khi kết thúc lượt mà không có event nào
-    /// khác được append sau đó).
+    /// Ghi nốt delta đang gộp. Luôn gọi khi sắp ghi event khác để giữ thứ tự.
     fn flush_deltas_locked(&self) -> Result<(), String> {
         let pending = self
             .delta_buf
@@ -927,7 +926,13 @@ mod tests {
         let text = reasoning.get("text").and_then(Json::as_str).unwrap();
         assert!(text.contains("chunk0 "));
         assert!(text.contains("chunk199 "));
-        assert_eq!(deltas[1].get("data").and_then(|data| data.get("kind")).and_then(Json::as_str), Some("content"));
+        assert_eq!(
+            deltas[1]
+                .get("data")
+                .and_then(|data| data.get("kind"))
+                .and_then(Json::as_str),
+            Some("content")
+        );
         // Delta phải nằm trước assistant.message trong log.
         let delta_seq = deltas[1].get("seq").and_then(Json::as_u64).unwrap();
         let message_seq = events.last().unwrap().get("seq").and_then(Json::as_u64).unwrap();
@@ -973,6 +978,8 @@ mod tests {
     }
 
 
+    #[test]
+    fn ui_messages_merge_tool_result() {
         let user = |seq: u64, text: &str| {
             object(vec![
                 ("seq", Json::Num(seq as f64)),
