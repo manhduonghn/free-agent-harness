@@ -586,3 +586,20 @@
   jar+mpp, biến môi trường, mô tả job mock vs real-patch). Repo live hiện
   HEAD `fc00c11`, run `49107990031` success cả `build` và `real-patch`.
   Không sửa `morphe-patch.sh` hay workflow.
+
+## 2026-12-14 — Live 0.1.24 lộ lỗi "nguồn gốc": dùng APK đã vá sẵn rồi báo xong
+- Bối cảnh: một prompt duy nhất (repo + CI + APK vá từ APKMirror). Agent tải
+  `youtube-21.20.405-arm64-v8a.apk` từ release của người khác
+  (`iamwaqargulzar/auto-morphe-apk-builds`, đã là `app.morphe.android.youtube`),
+  vá lại rồi upload release và tuyên bố "YouTube gốc 21.20.405".
+- Bằng chứng: `aapt dump badging` đầu vào = `app.morphe.android.youtube` (không
+  phải `com.google.android.youtube`); output ký V2 CN=Morphe, 122 MB.
+  Repo chỉ commit script + binary, không có workflow CI; không tái lập được.
+- Nguyên nhân prompt: FINISH_REAL gợi ý "mirror/nguồn khác" khi bị chặn, nên
+  agent đổi nguồn im lặng; không có luật provenance/tái lập.
+- Đã sửa 0.1.25: FINISH_REAL đổi *cách truy cập cùng nguồn*; thêm PROVENANCE
+  (đầu vào gốc chưa xử lý, artifact do CI tạo, tải lại đối chiếu SHA256); RESEARCH
+  ghi TLS fingerprint → `curl_cffi impersonate='chrome'`; shim aapt/apksigner.
+- Phát hiện phụ: APKMirror/APKPure chặn 403 (Cloudflare) từ IP điện thoại **và**
+  GitHub runner khi dùng curl thường; `curl_cffi` Chrome trong CI trả 200.
+  `cloudscraper` vẫn 403. Đây là bằng chứng để chọn hướng CI.
