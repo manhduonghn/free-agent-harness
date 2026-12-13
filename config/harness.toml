@@ -65,6 +65,9 @@ max_results = 100
 
 [tools.search]
 enabled          = true
+# Ba nguồn: GitHub repo, Stack Overflow (API công khai, không cần key) và RSS web.
+github           = true
+stackexchange    = true
 # Endpoint RSS; {query} và {count} sẽ được thay tự động.
 # Có thể đổi sang SearXNG nếu instance trả RSS, hoặc proxy nội bộ.
 endpoint         = "https://www.bing.com/search?format=rss&count={count}&q={query}"
@@ -103,6 +106,9 @@ enabled          = true
 max_bytes        = 120000
 allow_private    = false          # chặn SSRF vào localhost/metadata
 timeout_ms       = 20000
+# Reader dự phòng: đọc trang chặn bot/JS thành text sạch. Đặt "off" để tắt.
+reader           = "https://r.jina.ai/{url}"
+reader_timeout_ms = 45000
 
 [sandbox]
 workspace        = "."
