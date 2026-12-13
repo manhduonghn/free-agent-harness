@@ -294,4 +294,9 @@
   của một model free sẽ chặn toàn bộ fallback free khác.
 - Repair directive phải khả thi với trạng thái repo thật: `git diff` không hiện
   file untracked, nên luôn kèm phương án `read` lại file hoặc `git add -N`.
+- Bài test hồi quy tốt cho verify: cho agent `write` rồi `read` bằng **đường dẫn
+  tuyệt đối** trong một workspace git; nếu `changed_files` không phải dạng tương
+  đối và `diff_reviewed` không thành true thì đang tái hiện lỗi cũ.
+- Khi máy không có toolchain, đẩy commit lên `main` để CI + pre-release xác nhận;
+  sau đó cài asset pre-release và kiểm tra bằng session thật thay vì chỉ tin CI.
 

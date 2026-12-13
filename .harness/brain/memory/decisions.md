@@ -426,7 +426,18 @@
   - Chỉ ghim model khi người dùng chọn tường minh hoặc `HARNESS_PROVIDER`;
     model lượt trước chỉ là gợi ý/budget.
   - Mô tả tool `write` nói rõ phải `read` trước khi ghi đè file đã tồn tại.
-- Kiểm chứng: thêm test cho path tuyệt đối/legacy, blocked verify không báo
-  success, và pinning; máy này không có `cargo` nên chưa chạy test cục bộ —
-  để CI `cargo test --workspace` xác nhận. Bump `0.1.14`.
+- Kiểm chứng:
+  - CI run `49063428078` trên commit `40fea01`: Rust test + build, Android arm64
+    và core self-test đều xanh; pre-release `pre-release` dựng từ đúng commit.
+  - Cài asset Android arm64 (sha256 khớp) thành binary 0.1.14 tại
+    `.../usr/bin/harness` (giữ `harness.0.1.13.bak`), restart server 8787
+    (`--web --no-auth`, PPID 1); `/api/chat/health` trả `version = 0.1.14`.
+  - Lượt live trên workspace git tạm: model gọi `write`/`read` bằng **đường dẫn
+    tuyệt đối**; `verify.checked` có `changed_files=["app/Hello.kt"]`,
+    `diff_reviewed=true`, `blocks=[]`, `can_complete=true`; `turn.done` outcome
+    `succeeded` sau 3 bước, chỉ warning `no_test_command`. Trước fix, đúng kiểu
+    này bị `diff_unreviewed` lặp và không thể kết thúc.
+  - Mở lại session cũ `ses_e8eb0cddd09848e2` trên 0.1.14: các `turn.done` cũ
+    (seq 1443/1845) giờ project thành idle `verify` thay vì `succeeded`.
+  - Đã xoá session test; session cũ giữ nguyên làm bằng chứng.
 
