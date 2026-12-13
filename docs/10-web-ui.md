@@ -135,7 +135,12 @@ web/index.html + web/assets/app.js ──GET /───────────�
     Khi SSE mở/reconnect, server gửi lại các yêu cầu đang chờ để client không bỏ lỡ.
   - `session.updated` khi có phiên mới/đổi trạng thái/có event mới.
 - UI hiển thị delta trực tiếp trong bong bóng `assistant` đang chạy, rồi tải lại
-  transcript khi lượt xong. File JSONL vẫn là nguồn sự thật; delta không được ghi log.
+  transcript khi lượt xong. File JSONL vẫn là nguồn sự thật; delta được ghi log
+  dạng gộp ~4 KB mỗi event (xem `docs/07-lo-trinh-va-api.md`).
+- Row `idle` trong `/messages` mang thêm `verify` (`blocks`, `warnings`,
+  `repair_rounds`, `can_complete`, `verified`) khi lượt có chấm kiểm chứng; UI
+  hiện hộp "Kiểm chứng: N chặn · M cảnh báo" để giải thích vì sao lượt bị dừng
+  hoặc thành công nhưng chưa có bằng chứng.
 - Với `approval.requested` / `form.requested`, UI mở **hộp thoại trong trang** với
   nút Cho phép/Từ chối và các lựa chọn của form — không dùng `confirm`/`prompt`
   của browser (thường bị chặn trong WebView Android). UI cũng poll

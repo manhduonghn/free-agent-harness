@@ -371,7 +371,32 @@ function messageRow(message) {
     };
     const verified = message.verified === true ? " \xB7 [t\u1EF1 ki\u1EC3m ch\u1EE9ng]" : message.verified === false ? " \xB7 [ch\u01B0a ki\u1EC3m ch\u1EE9ng]" : "";
     div.textContent = (map[message.outcome || ""] || "l\u01B0\u1EE3t xong") + verified + (message.error && message.error.message ? " \xB7 " + message.error.message : "");
-    row.appendChild(div);
+    const verify = message.verify;
+    const blocks = verify && Array.isArray(verify.blocks) ? verify.blocks : [];
+    const warnings = verify && Array.isArray(verify.warnings) ? verify.warnings : [];
+    if (!blocks.length && !warnings.length) {
+      row.appendChild(div);
+      return row;
+    }
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "flex:1;min-width:0";
+    wrap.appendChild(div);
+    const details = document.createElement("details");
+    details.className = "verify-details";
+    const summary = document.createElement("summary");
+    summary.textContent = "Ki\u1EC3m ch\u1EE9ng: " + blocks.length + " ch\u1EB7n \xB7 " + warnings.length + " c\u1EA3nh b\xE1o";
+    const body = document.createElement("div");
+    body.className = "body";
+    for (const issue of blocks.concat(warnings)) {
+      const line = document.createElement("div");
+      const mark = issue.severity === "block" ? "\u26D4 " : "\u26A0\uFE0F ";
+      line.textContent = mark + (issue.code ? issue.code + ": " : "") + (issue.message || "");
+      if (issue.severity === "block") line.style.color = "var(--red)";
+      body.appendChild(line);
+    }
+    details.append(summary, body);
+    wrap.appendChild(details);
+    row.appendChild(wrap);
     return row;
   }
   const box = document.createElement("div");

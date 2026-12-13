@@ -192,6 +192,16 @@
     white-space: pre-wrap; font-size: 13.5px; overflow-wrap: anywhere;
   }
   html[data-theme="light"] .reasoning .body { border-left-color:#d5d9df; }
+  .verify-details { margin: 2px 0 6px; color: #a9bac8; }
+  html[data-theme="light"] .verify-details { color:#5b636e; }
+  .verify-details summary {
+    cursor: pointer; color: var(--muted); font-size: 12px; user-select: none;
+  }
+  .verify-details .body {
+    margin-top: 6px; padding-left: 12px; border-left: 2px solid #6b2636;
+    font-size: 13px; overflow-wrap: anywhere;
+  }
+  html[data-theme="light"] .verify-details .body { border-left-color:#e2a5b1; }
   .tool {
     margin: 10px 0; border: 1px solid var(--line); border-radius: 12px;
     background: var(--bg-card); overflow: hidden;

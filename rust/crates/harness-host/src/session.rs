@@ -379,6 +379,9 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
     let mut out = Vec::new();
     let mut tool_parts: BTreeMap<String, usize> = BTreeMap::new();
     let mut last_assistant: Option<usize> = None;
+    // `verify.checked` gần nhất trong lượt hiện tại. Gắn vào row idle để UI
+    // giải thích vì sao lượt bị chặn/thành công mà chưa có bằng chứng.
+    let mut last_verify: Option<Json> = None;
 
     for event in events.iter().take(MAX_MESSAGES) {
         let kind = event.get("type").and_then(Json::as_str).unwrap_or("");
@@ -388,6 +391,7 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
 
         match kind {
             "user.message" => {
+                last_verify = None;
                 let (text, images) = user_text_and_images(data);
                 if text.is_empty() && images.is_empty() {
                     continue;
@@ -600,6 +604,9 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                     }
                 }
             }
+            "verify.checked" => {
+                last_verify = Some(verify_summary(data));
+            }
             "turn.done" => {
                 // `turn.done` cũ có thể mang `can_complete = false` (các bản
                 // trước vẫn ghi outcome succeeded). Không được hiển thị nó như
@@ -618,6 +625,7 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                 if let Some(verified) = data.get("verified") {
                     idle.insert("verified", verified.clone());
                 }
+                attach_verify_summary(&mut idle, outcome, &mut last_verify);
                 out.push(idle);
                 last_assistant = None;
             }
@@ -650,6 +658,7 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
                         );
                     }
                 }
+                attach_verify_summary(&mut idle, outcome, &mut last_verify);
                 out.push(idle);
                 last_assistant = None;
             }
@@ -657,6 +666,53 @@ pub fn events_to_messages(events: &[Json]) -> Vec<Json> {
         }
     }
     out
+}
+
+fn verify_summary(data: &Json) -> Json {
+    let evidence = data.get("evidence").unwrap_or(&Json::Null);
+    object(vec![
+        (
+            "blocks",
+            data.get("blocks")
+                .cloned()
+                .unwrap_or(Json::Arr(Vec::new())),
+        ),
+        (
+            "warnings",
+            data.get("warnings")
+                .cloned()
+                .unwrap_or(Json::Arr(Vec::new())),
+        ),
+        (
+            "can_complete",
+            data.get("can_complete")
+                .cloned()
+                .unwrap_or(Json::Bool(true)),
+        ),
+        (
+            "verified",
+            data.get("verified").cloned().unwrap_or(Json::Null),
+        ),
+        (
+            "repair_rounds",
+            evidence
+                .get("repair_rounds")
+                .cloned()
+                .unwrap_or(Json::Num(0.0)),
+        ),
+    ])
+}
+
+/// Chỉ gắn tóm tắt kiểm chứng vào các lượt có ý nghĩa (thành công/chặn).
+/// Lượt bị cancel/max_steps không nên hiện một `verify.checked` cũ.
+fn attach_verify_summary(idle: &mut Json, outcome: &str, last_verify: &mut Option<Json>) {
+    if outcome == "verify" || outcome == "succeeded" {
+        if let Some(verify) = last_verify.take() {
+            idle.insert("verify", verify);
+        }
+    } else {
+        *last_verify = None;
+    }
 }
 
 fn json_arr_mut(value: &mut Json) -> Option<&mut Vec<Json>> {
@@ -1167,6 +1223,133 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&home);
     }
+
+    #[test]
+    fn idle_rows_carry_verify_summary() {
+        let home = temp_home("verify-summary");
+        let workdir = home.join("repo");
+        fs::create_dir_all(&workdir).unwrap();
+        let session = Session::create(&home, &workdir, None).unwrap();
+        session
+            .append(
+                "user.message",
+                object(vec![("text", Json::Str("sửa file".into()))]),
+            )
+            .unwrap();
+        session
+            .append(
+                "verify.checked",
+                object(vec![
+                    ("can_complete", Json::Bool(false)),
+                    ("verified", Json::Bool(false)),
+                    (
+                        "blocks",
+                        Json::Arr(vec![object(vec![
+                            ("code", Json::Str("diff_unreviewed".into())),
+                            ("message", Json::Str("chưa đọc lại diff".into())),
+                            ("severity", Json::Str("block".into())),
+                        ])]),
+                    ),
+                    ("warnings", Json::Arr(Vec::new())),
+                    ("evidence", object(vec![("repair_rounds", Json::Num(2.0))])),
+                ]),
+            )
+            .unwrap();
+        session
+            .append(
+                "turn.aborted",
+                object(vec![
+                    ("reason", Json::Str("verify".into())),
+                    ("message", Json::Str("còn 1 vấn đề chặn".into())),
+                ]),
+            )
+            .unwrap();
+        let idle = session.ui_messages().pop().unwrap();
+        assert_eq!(idle.get("outcome").and_then(Json::as_str), Some("verify"));
+        assert_eq!(
+            idle.get("error")
+                .and_then(|error| error.get("message"))
+                .and_then(Json::as_str),
+            Some("còn 1 vấn đề chặn")
+        );
+        let verify = idle.get("verify").expect("idle thiếu tóm tắt verify");
+        assert_eq!(verify.get("repair_rounds").and_then(Json::as_u64), Some(2));
+        let blocks = verify.get("blocks").and_then(Json::as_arr).unwrap();
+        assert_eq!(
+            blocks[0].get("code").and_then(Json::as_str),
+            Some("diff_unreviewed")
+        );
+
+        // Lượt thành công nhưng có cảnh báo vẫn phải hiện cảnh báo.
+        session
+            .append(
+                "verify.checked",
+                object(vec![
+                    ("can_complete", Json::Bool(true)),
+                    ("verified", Json::Bool(false)),
+                    ("blocks", Json::Arr(Vec::new())),
+                    (
+                        "warnings",
+                        Json::Arr(vec![object(vec![
+                            ("code", Json::Str("no_test_command".into())),
+                            ("message", Json::Str("không có bộ test".into())),
+                            ("severity", Json::Str("warn".into())),
+                        ])]),
+                    ),
+                    ("evidence", object(vec![("repair_rounds", Json::Num(0.0))])),
+                ]),
+            )
+            .unwrap();
+        session
+            .append(
+                "turn.done",
+                object(vec![
+                    ("can_complete", Json::Bool(true)),
+                    ("verified", Json::Bool(false)),
+                    ("steps", Json::Num(2.0)),
+                ]),
+            )
+            .unwrap();
+        let idle = session.ui_messages().pop().unwrap();
+        assert_eq!(idle.get("outcome").and_then(Json::as_str), Some("succeeded"));
+        let warnings = idle
+            .get("verify")
+            .and_then(|verify| verify.get("warnings"))
+            .and_then(Json::as_arr)
+            .unwrap();
+        assert_eq!(
+            warnings[0].get("code").and_then(Json::as_str),
+            Some("no_test_command")
+        );
+
+        // Lượt cancel không được gắn verify.checked cũ.
+        session
+            .append(
+                "verify.checked",
+                object(vec![
+                    ("can_complete", Json::Bool(false)),
+                    ("blocks", Json::Arr(Vec::new())),
+                    ("warnings", Json::Arr(Vec::new())),
+                    ("evidence", object(vec![("repair_rounds", Json::Num(0.0))])),
+                ]),
+            )
+            .unwrap();
+        session
+            .append(
+                "turn.aborted",
+                object(vec![
+                    ("reason", Json::Str("cancelled".into())),
+                    ("message", Json::Str("người dùng dừng".into())),
+                ]),
+            )
+            .unwrap();
+        let idle = session.ui_messages().pop().unwrap();
+        assert_eq!(idle.get("outcome").and_then(Json::as_str), Some("aborted"));
+        assert!(idle.get("verify").is_none(), "{idle:?}");
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
 
     #[test]
     fn time_roundtrip_matches_unix_epoch() {

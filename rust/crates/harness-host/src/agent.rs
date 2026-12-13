@@ -1951,6 +1951,88 @@ mod tests {
     }
 
     #[test]
+    fn max_repair_rounds_then_aborts_verify() {
+        let (mut tools, settings, catalog, transport) = setup("maxrepair");
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":null,
+            "tool_calls":[{"id":"c1","type":"function","function":{"name":"write",
+            "arguments":"{\"path\":\"out.txt\",\"content\":\"hi\"}"}}]}}]}"#,
+        );
+        for _ in 0..3 {
+            transport.push(
+                200,
+                r#"{"choices":[{"message":{"role":"assistant","content":"đã xong"}}]}"#,
+            );
+        }
+        let session =
+            crate::session::Session::create(&settings.session_home, &settings.workdir, None)
+                .unwrap();
+        let mut router = build_router(&settings, &catalog, transport);
+        let cancel = AtomicBool::new(false);
+        let outcome = run_session(
+            &mut router,
+            &mut tools,
+            &session,
+            "tạo out.txt",
+            &AgentConfig {
+                stream: false,
+                approval: "full-auto".to_string(),
+                verify: crate::verify::VerifyConfig {
+                    max_repair_rounds: 2,
+                    ..crate::verify::VerifyConfig::default()
+                },
+                ..AgentConfig::default()
+            },
+            &cancel,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            outcome.outcome, "verify",
+            "steps={} requests={} error={:?}",
+            outcome.steps, outcome.requests, outcome.error
+        );
+        let events = session.events();
+        let count = |kind: &str| {
+            events
+                .iter()
+                .filter(|event| event.get("type").and_then(Json::as_str) == Some(kind))
+                .count()
+        };
+        // 1 lần chấm đầu + max_repair_rounds lần nhắc = 3; chỉ nhắc 2 lần.
+        assert_eq!(count("verify.checked"), 3, "{:?}", count("verify.checked"));
+        assert_eq!(count("verify.directive"), 2);
+        assert_eq!(count("turn.aborted"), 1);
+        assert_eq!(count("turn.done"), 0);
+        let last = events.last().unwrap();
+        assert_eq!(last.get("type").and_then(Json::as_str), Some("turn.aborted"));
+        assert_eq!(
+            last.get("data")
+                .and_then(|data| data.get("reason"))
+                .and_then(Json::as_str),
+            Some("verify")
+        );
+
+        let idle = session
+            .ui_messages()
+            .into_iter()
+            .rev()
+            .find(|row| row.get("type").and_then(Json::as_str) == Some("idle"))
+            .unwrap();
+        assert_eq!(idle.get("outcome").and_then(Json::as_str), Some("verify"));
+        let verify = idle.get("verify").expect("idle thiếu tóm tắt verify");
+        let blocks = verify.get("blocks").and_then(Json::as_arr).unwrap();
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.get("code").and_then(Json::as_str) == Some("diff_unreviewed")),
+            "{blocks:?}"
+        );
+        assert_eq!(verify.get("repair_rounds").and_then(Json::as_u64), Some(2));
+        let _ = std::fs::remove_dir_all(&tools.root);
+    }
+
+    #[test]
     fn repairs_fenced_tool_arguments_with_trailing_comma() {
         let (args, error) =
             parse_tool_arguments("```json\n{\"path\":\"a.txt\",\"content\":\"x\",}\n```");
