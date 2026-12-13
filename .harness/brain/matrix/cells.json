@@ -217,6 +217,20 @@
         "Đọc code: path_of cắt / đầu; serve.run_turn đặt pinned từ meta.provider_id/model_id; run_session luôn result.outcome=succeeded."
       ],
       "outcome": "Đã sửa source + thêm test (path tuyệt đối/legacy, blocked verify, pinning); bump 0.1.14. CI run 49063428078 xanh (Rust test/build, Android, core self-test). Cài binary 0.1.14 từ pre-release, restart server 8787: lượt live write/read bằng path tuyệt đối kết thúc succeeded với changed_files tương đối, diff_reviewed=true, blocks=[]; session cũ ses_e8eb0cddd09848e2 giờ hiện idle verify cho turn.done can_complete=false. Phát hành stable v0.1.14. Test abort live (read lặp 5 lần) ra turn.aborted reason verify, không turn.done, meta outcome verify. Test app thật kkphim-android: thêm nút Chia sẻ, 15 bước, repair_rounds=0, blocks=[], succeeded; diff đã commit c9c44b8."
+    },
+    {
+      "id": "cell-2026-12-13-006",
+      "created_at": "2026-12-13",
+      "problem": "Một lượt thật sinh ~3.600 event assistant.delta (~470 KB events.jsonl) vì model free stream reasoning rất dài; log phình và watcher/UI phải xử lý quá nhiều dòng.",
+      "hypothesis": "Không cần lưu từng chunk vào log: SSE đã phát ngay cho UI, còn assistant.reasoning đã lưu nguyên văn một lần. Gộp chunk liên tiếp cùng kind tới một ngưỡng sẽ giữ được replay và thứ tự.",
+      "action": "Thêm Session::append_delta gộp chunk cùng kind tới 4 KB; mọi append khác flush delta trước; agent dùng append_delta; SSE giữ nguyên; thêm 2 unit test (200 chunk -> 1 event, vượt ngưỡng -> tách); bump 0.1.15.",
+      "evidence": [
+        "Trước fix: session test app thật 15 bước có 14 tool call và 132 KB events; lượt reasoning dài từng sinh 3.146+ seq delta trong ~4 phút.",
+        "CI run 49073893737 fail do thiếu dấu { khi chèn test; sửa ở 47fc3e1, CI xanh (unit test + build + Android arm64 + core self-test).",
+        "Unit test: 200 chunk reasoning -> 1 event; buffer vượt 4 KB -> 2 event; delta luôn có seq nhỏ hơn assistant.message.",
+        "Live 0.1.15 session ses_b70b2bfc39b96118: write/read path tuyệt đối, 3 bước, chỉ 4 event delta, log 8 KB, changed_files=[app/Hello.kt], diff_reviewed=true, blocks=[], succeeded."
+      ],
+      "outcome": "Đã phát hành pre-release 0.1.15 (asset Android arm64 sha256 khớp), cài vào .../usr/bin/harness (backup harness.0.1.14.bak), restart server 8787; health trả version 0.1.15. Giữ session live015 làm bằng chứng; chưa cắt tag stable."
     }
   ]
 }

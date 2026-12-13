@@ -305,3 +305,9 @@
   trong một lượt (～470 KB events). Chưa phải lỗi, nhưng nếu UI lag thì nên gộp
   hoặc giới hạn delta reasoning.
 
+- Streaming cần tách hai kênh: SSE phát từng chunk để UI mượt, event log gộp
+  theo ngưỡng để không phình. `assistant.reasoning` đã lưu nguyên văn một lần,
+  nên delta trong log chỉ cần đủ để replay.
+- Khi thêm test vào file lớn bằng edit, phải kiểm tra lại "neo" (dòng
+  `#[test] fn ...`) còn nguyên; đã từng xoá mất khai báo hàm và CI báo
+  `unexpected closing delimiter`.

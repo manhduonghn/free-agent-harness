@@ -467,3 +467,26 @@
 - Lý do: giá trị nằm ở harness dùng lại được, không ở app mẫu.
 - Hệ quả: khi báo cáo phải nêu rõ "harness đã sửa gì" và "app chỉ là bằng chứng";
   không mở rộng app ngoài nhu cầu kiểm thử.
+
+## 2026-12-13 — Gộp `assistant.delta` khi ghi event log (0.1.15)
+- Bối cảnh: một lượt test thật trên 0.1.14 sinh ~3.600 event `assistant.delta`
+  (~470 KB `events.jsonl`) cho reasoning; log phình, watcher/UI phải xử lý quá
+  nhiều dòng, trong khi SSE đã stream từng chunk.
+- Lựa chọn:
+  - `Session::append_delta(kind, text)` gộp chunk liên tiếp cùng `kind` tới
+    4 KB thành một event.
+  - Mọi `append` event khác tự flush delta đang gộp trước, giữ đúng thứ tự.
+  - SSE (`serve.rs`) không đổi: vẫn phát từng chunk ngay cho UI.
+- Lý do: tách "stream cho UI" khỏi "lưu log"; log chỉ cần đủ để replay, không
+  cần từng token.
+- Kiểm chứng:
+  - CI run `49073893737` (commit `608923f`) fail vì thiếu `{` test; sửa ở
+    `47fc3e1`, CI run xanh (Rust test + build, Android arm64, core self-test).
+  - Unit test mới: 200 chunk reasoning → 1 event; vượt 4 KB → tách event;
+    delta luôn đứng trước `assistant.message`.
+  - Live 0.1.15 (session `ses_b70b2bfc39b96118`): write/read path tuyệt đối,
+    3 bước, chỉ **4 event delta** (kind reasoning/content), tổng log 8 KB,
+    `changed_files=["app/Hello.kt"]`, `diff_reviewed=true`, `blocks=[]`,
+    outcome `succeeded`.
+- Hệ quả: reasoning đầy đủ vẫn còn 1 bản trong `assistant.reasoning`; delta
+  trong log giờ là bản gộp ~4 KB. Chưa cắt tag stable 0.1.15.
