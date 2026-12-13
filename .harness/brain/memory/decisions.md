@@ -314,3 +314,24 @@
   asset Android tải qua proxy, `sha256sum -c` OK, binary in `harness 0.1.11`.
 - Máy này đã đặt `~/.local/share/free-harness/settings.json` = approval `yolo`;
   launcher `bin/harness` dùng `rust/target/release/harness-host` bản 0.1.11.
+
+## 2026-12-13 — Hủy/timeout thật, nhớ quyền theo scope, UI hết spinner vô hạn
+
+- Vấn đề: hỏi duyệt lặp lại; tool (edit/shell/search) như treo mãi; Stop không
+  dừng task; thiếu lớp quản lý vòng đời tool.
+- Quyết định:
+  - `ToolRuntime` nhận `Arc<AtomicBool>` hủy từ phiên; `run_command` kiểm cờ mỗi
+    20ms, kill cả process group rồi trả exit 130 (`[cancelled by user]`).
+  - Nhớ quyền theo cặp `(action, scope)` **trong phiên** (`write:<path>`, `exec:*`,
+    `network:search`, `network:host:<host>`, `network:bash:<label>`). Chỉ nhớ khi
+    người dùng đồng ý; không tự nâng `suggest` → `yolo`; không ghi ra đĩa để tránh
+    leo thang quyền âm thầm.
+  - `search`/`fetch` kiểm cờ hủy trước khi bắt đầu (không ngắt được giữa lúc đọc).
+  - UI coi tool `running` khi phiên đã idle là `interrupted` ("đã gián đoạn") thay
+    vì quay spinner mãi.
+- Kiểm chứng: CI `5f19cc9` xanh (cargo test --workspace + build + self-test + web);
+  Release binaries xanh cả 4 nền tảng (Linux x86_64/arm64, Android arm64, Windows).
+  Thêm test `approval_granted_scope_is_reused_without_reasking` và
+  `bash_cancel_kills_running_process`.
+- Đánh đổi: grant chỉ sống trong phiên và trong bộ nhớ; khởi động lại vẫn hỏi lại
+  (an toàn hơn). Search/fetch không bị ngắt giữa request.

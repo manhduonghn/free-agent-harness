@@ -146,6 +146,20 @@
         "Test exec_rejects_outside_workspace_until_configured xác nhận path ngoài workspace bị chặn cho tới khi thêm exec_paths."
       ],
       "outcome": "Harness chạy được file trong Download trên Android; exec_paths chỉ mở quyền exec. Chưa hỗ trợ script không shebang/không đuôi trên ổ noexec (báo lỗi, cần interpreter=...)."
+    },
+    {
+      "id": "cell-2026-12-13-001",
+      "created_at": "2026-12-13",
+      "problem": "UI hỏi duyệt lặp lại, tool như treo vô hạn, Stop không dừng task; thiếu vòng đời tool/timeout/cancel rõ ràng.",
+      "hypothesis": "Nhớ quyền theo scope trong phiên + truyền cờ hủy vào ToolRuntime + kill process group + UI phát hiện tool mồ côi sẽ xử lý cả ba nhóm lỗi mà không cần đổi kiến trúc lớn.",
+      "action": "Thêm approval_grants (action, scope) ở ToolRuntime và LiveSession; set_cancel cho bash/exec/search/fetch; run_command kill process group khi hủy/timeout (exit 130); web hiển thị interrupted khi phiên idle; thêm 2 test hồi quy.",
+      "evidence": [
+        "CI run 49048641892 success: unit test, build host, core self-test, web syntax/build.",
+        "Release run 49048641955 success: Linux x86_64, Linux arm64, Android arm64, Windows x86_64.",
+        "Test approval_granted_scope_is_reused_without_reasking xác nhận không hỏi lại cùng scope và không mở khoá shell.",
+        "Test bash_cancel_kills_running_process xác nhận sleep 30 bị dừng <10s với exit 130."
+      ],
+      "outcome": "Commit 5f19cc9 trên main; cả CI và Release xanh. Grant chỉ trong bộ nhớ phiên; search/fetch chỉ kiểm hủy trước khi chạy."
     }
   ]
 }

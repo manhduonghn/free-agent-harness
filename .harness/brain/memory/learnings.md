@@ -248,3 +248,13 @@
   vẫn chặn cứng, nên không cần nới các guard khác khi người dùng muốn tự động.
 - `settings.json` trong `HARNESS_HOME` đè `[permissions].mode` của config; khi đổi
   mode mặc định phải sửa cả hai nếu muốn chắc chắn.
+- Hủy shell phải kill **process group** (`command.process_group(0)` +
+  `kill_process_group`), nếu chỉ `child.kill()` thì tiến trình con vẫn giữ pipe và
+  tool vẫn treo tới hết drain 5s.
+- Nhớ quyền nên dùng scope hẹp (`write:<path>`, host cụ thể) thay vì "always allow"
+  toàn cục; nhớ trong bộ nhớ phiên là đủ và tránh leo thang quyền khi khởi động lại.
+- Khi tool `running` nhưng `session.time.busy` đã hết, đó là dấu hiệu mất
+  `tool.result` (crash/SSE) chứ không phải tool còn chạy; UI phải hiển thị
+  "đã gián đoạn" để người dùng biết chạy lại.
+- Trong môi trường OpenCode Android không có `cargo`/`node`; có thể push để CI
+  (`cargo test --workspace`, `node --check web/app.js`) kiểm chứng thay.
