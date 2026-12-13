@@ -218,6 +218,13 @@ impl<'a> Router<'a> {
                         // Không bao giờ fallback sau khi đã stream nội dung: người
                         // dùng đã thấy chữ, thử provider khác sẽ lặp/đoạn.
                         let retryable = error.retryable && !emitted;
+                        // Chỉ chờ khi lỗi thật sự mang tính tạm thời do quá tải
+                        // (429/502/503/504 hoặc có Retry-After). Lỗi mạng kiểu
+                        // "connection refused" mà chờ sẽ treo lượt vô ích.
+                        let transient_limit = matches!(
+                            error.status,
+                            Some(429) | Some(502) | Some(503) | Some(504)
+                        ) || error.retry_after_s.is_some();
                         let cooldown = self.health.record_failure(
                             &provider,
                             &model,
@@ -231,7 +238,7 @@ impl<'a> Router<'a> {
                             "{provider}/{model}: {} (cooldown {cooldown:.0}s)",
                             error.message
                         ));
-                        if retryable {
+                        if retryable && transient_limit {
                             retryable_any = true;
                             // 429/5xx: cooldown chính là thời gian đáng chờ.
                             // Kẹp 1..120s mỗi vòng để còn phản ứng khi mạng đổi.
