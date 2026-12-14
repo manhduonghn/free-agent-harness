@@ -1815,12 +1815,34 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 /// Giá trị là tham chiếu/biến, không phải secret thật:
-/// `${{ secrets.X }}`, `${VAR}`, `$VAR`, `$(cmd)`, `<placeholder>`, `{{ var }}`.
+/// `${{ secrets.X }}`, `${VAR}`, `$VAR`, `$(cmd)`, `<placeholder>`, `{{ var }}`,
+/// hoặc một biểu thức code như `localStorage.getItem("fh.secret")`.
 fn is_reference_value(value: &str) -> bool {
     let value = value
         .trim()
         .trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
-    value.starts_with('$')
+    // Giá trị là code/biểu thức, không phải literal secret. Che nó sẽ làm
+    // hỏng nội dung file khi model đọc rồi `edit` (oldString không còn khớp).
+    let code_like = value.contains('(')
+        || value.contains(')')
+        || value.contains('[')
+        || value.contains(']')
+        || value.ends_with(';')
+        || [
+            "localStorage.",
+            "sessionStorage.",
+            "process.env",
+            "os.environ",
+            "std::env",
+            "env.",
+            "config.",
+            "state.",
+            "self.",
+        ]
+        .iter()
+        .any(|prefix| value.starts_with(prefix));
+    code_like
+        || value.starts_with('$')
         || value.starts_with("{{")
         || value.starts_with("<")
         || value.starts_with("%(")
@@ -2121,6 +2143,12 @@ mod tests {
             "DATABASE_PASSWORD: ${DB_PASS}",
             "api_key=${{secrets.API_KEY}}",
             "password: <your-password>",
+            // Biểu thức code không phải literal secret; che đi sẽ làm read
+            // trả về nội dung sai và edit không khớp oldString.
+            "const state = { secret: localStorage.getItem(\"fh.secret\") || \"\" };",
+            "api_key: process.env.API_KEY",
+            "password: get_password()",
+            "token: config.get(\"token\")",
         ] {
             let (out, count) = redact_secrets(text);
             assert_eq!(count, 0, "không được che tham chiếu: {out}");

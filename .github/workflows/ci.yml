@@ -86,3 +86,7 @@ jobs:
             --target aarch64-linux-android
           ls -lh rust/target/aarch64-linux-android/release/harness-host
           file rust/target/aarch64-linux-android/release/harness-host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: harness-host-android-aarch64
+          path: rust/target/aarch64-linux-android/release/harness-host
