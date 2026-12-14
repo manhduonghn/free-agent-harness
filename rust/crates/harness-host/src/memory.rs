@@ -1814,6 +1814,19 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Giá trị là tham chiếu/biến, không phải secret thật:
+/// `${{ secrets.X }}`, `${VAR}`, `$VAR`, `$(cmd)`, `<placeholder>`, `{{ var }}`.
+fn is_reference_value(value: &str) -> bool {
+    let value = value
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
+    value.starts_with('$')
+        || value.starts_with("{{")
+        || value.starts_with("<")
+        || value.starts_with("%(")
+        || value.contains("[REDACTED")
+}
+
 /// Thay secret bằng nhãn trước khi lưu memory.
 pub fn redact_secrets(text: &str) -> (String, usize) {
     if text.is_empty() {
@@ -1906,7 +1919,12 @@ pub fn redact_secrets(text: &str) -> (String, usize) {
                     {
                         cursor += 1;
                     }
-                    if cursor.saturating_sub(value_start) >= 8 {
+                    if cursor.saturating_sub(value_start) >= 8
+                        && !text
+                            .get(value_start..cursor)
+                            .map(is_reference_value)
+                            .unwrap_or(true)
+                    {
                         ranges.push((value_start, cursor, "assignment"));
                     }
                 }
@@ -2092,6 +2110,25 @@ mod tests {
         assert!(text.contains("[REDACTED:openai-key]"), "{text}");
         assert!(text.contains("[REDACTED:assignment]"), "{text}");
         assert!(text.contains("[REDACTED:github-token]"), "{text}");
+    }
+
+    #[test]
+    fn keeps_workflow_template_references() {
+        // `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}` từng bị che thành
+        // `GITHUB_[REDACTED:custom]`, làm hỏng workflow YAML khi ghi file.
+        for text in [
+            "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+            "DATABASE_PASSWORD: ${DB_PASS}",
+            "api_key=${{secrets.API_KEY}}",
+            "password: <your-password>",
+        ] {
+            let (out, count) = redact_secrets(text);
+            assert_eq!(count, 0, "không được che tham chiếu: {out}");
+            assert_eq!(out, text);
+        }
+        let (out, count) = redact_secrets("password: hunter2hunter2");
+        assert!(count >= 1, "{out}");
+        assert!(!out.contains("hunter2hunter2"), "{out}");
     }
 
     fn session_object(pairs: Vec<(&str, Json)>) -> Json {

@@ -105,7 +105,12 @@ const SELF_HEAL: &str = "\
 - Khi lấy đường dẫn/giá trị bằng command substitution, log của công cụ phải ra
   stderr và biến chỉ chứa đúng giá trị (một dòng, một file tồn tại). Nếu biến
   lẫn log/JSON, sửa chỗ sinh log hoặc lọc đúng trường; đừng lấy dòng cuối một
-  cách mò rồi coi là đúng.";
+  cách mò rồi coi là đúng.
+- Sau khi ghi file cấu hình/workflow (.yml, .toml, .json, .sh), đọc lại đúng
+  file vừa ghi. Nếu thấy nhãn `[REDACTED` nằm trong nội dung thì đó là lỗi (nội
+  dung bị che khi đọc/ghép), phải viết lại cho đúng — tham chiếu như
+  `${{ secrets.X }}`, `${VAR}`, `$VAR` phải giữ nguyên. Không đoán rằng hệ
+  thống tự sửa, và không bỏ qua vì \"file đã ghi thành công\".";
 
 const FINISH_REAL: &str = "\
 ## Hoàn thành việc thật, không dừng giữa chừng
@@ -911,6 +916,10 @@ mod tests {
         assert!(
             prompt.contains("command substitution"),
             "prompt phải nhắc tách log khỏi stdout khi lấy đường dẫn"
+        );
+        assert!(
+            prompt.contains("[REDACTED"),
+            "prompt phải nhắc đọc lại file cấu hình sau khi ghi để bắt nội dung bị che"
         );
     }
 

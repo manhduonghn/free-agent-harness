@@ -662,3 +662,14 @@
   vs base.apk; package/version; apksigner/jarsigner); tên file/URL phải khớp
   metadata; không nới lỏng kiểm chứng; command substitution chỉ nhận một dòng,
   log phải ra stderr.
+
+## 2026-12-14 — Redaction làm hỏng file cấu hình (live 0.1.31)
+- Live 0.1.31 viết `.github/workflows/build.yml` thì `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}`
+  bị thay bằng `GITHUB_[REDACTED:custom]` ngay trong file trên đĩa, GitHub báo
+  "Invalid workflow file". Nguyên nhân: pattern mặc định
+  `(?i)(...token|secret...)\s*[:=]\s*\S+` coi `TOKEN: ${{` là secret, và tool
+  result đã bị che nên model chép lại nhãn khi ghi file.
+- 0.1.32: bỏ qua match mà *giá trị* là tham chiếu (`${{ ... }}`, `${VAR}`,
+  `$VAR`, `$(cmd)`, `<placeholder>`, `{{ var }}`) trong cả `redact_secrets` lẫn
+  `redact_custom`; secret literal vẫn bị che. Brain thêm luật đọc lại file cấu
+  hình/workflow sau khi ghi và coi `[REDACTED` trong nội dung là lỗi.

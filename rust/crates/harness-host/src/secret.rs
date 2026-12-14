@@ -544,6 +544,7 @@ pub fn redact_custom(text: &str) -> (String, usize) {
                 !markers
                     .iter()
                     .any(|(marker_start, marker_end)| start < marker_end && end > marker_start)
+                    && !is_reference_match(&current, *start, *end)
             })
             .collect();
         if matches.is_empty() {
@@ -562,6 +563,25 @@ pub fn redact_custom(text: &str) -> (String, usize) {
         current = out;
     }
     (current, total)
+}
+
+/// `key: ${{ secrets.X }}`, `key=${VAR}`, `key: <placeholder>` là tham chiếu,
+/// không phải secret thật. Che chúng sẽ phá file cấu hình (ví dụ
+/// `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}` trong workflow YAML) và khiến
+/// model chép lại nhãn `[REDACTED:custom]` vào file.
+fn is_reference_match(text: &str, start: usize, end: usize) -> bool {
+    let slice: String = text
+        .chars()
+        .skip(start)
+        .take(end.saturating_sub(start))
+        .collect();
+    let value = slice.rsplit([':', '=']).next().unwrap_or("").trim();
+    let value = value.trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
+    value.starts_with('$')
+        || value.starts_with("{{")
+        || value.starts_with('<')
+        || value.starts_with("%(")
+        || value.contains("[REDACTED")
 }
 
 /// Khoảng của các nhãn `[REDACTED:...]` để không redact chồng lên nhãn cũ.
@@ -628,6 +648,23 @@ mod tests {
         // Config mặc định có pattern sk-... nên phải redact ít nhất một lần.
         assert!(count >= 1, "{out}");
         assert!(!out.contains("sk-abcdefghij"), "{out}");
+    }
+
+    #[test]
+    fn reference_matches_are_not_custom_redacted() {
+        for text in [
+            "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+            "db_password=${DB_PASS}",
+        ] {
+            let len = text.chars().count();
+            assert!(is_reference_match(text, 0, len), "{text}");
+        }
+        let literal = "api_key=supersecretvalue";
+        assert!(!is_reference_match(
+            literal,
+            0,
+            literal.chars().count()
+        ));
     }
 
     #[test]
