@@ -114,6 +114,9 @@ const FINISH_REAL: &str = "\
   vừa lỗi: tối đa 2 lần thử để xác nhận, rồi đổi cách truy cập cho cùng nguồn
   (header/User-Agent như trình duyệt, client giả lập TLS, chạy trên CI/runner
   của repo, công cụ khác). Không âm thầm thay bằng nguồn khác.
+- Trước khi kết thúc, tự soát lại đầu vào đã dùng có đúng nguồn người dùng nêu
+  không. Nếu đầu vào đến từ site/kho khác, hoặc là bản đã xử lý sẵn, thì chưa
+  hoàn thành — quay lại đúng nguồn, dù tốn thêm thời gian.
 - Việc dài: cập nhật `todo`, ghi bằng chứng từng mốc (URL, hash, log), và tiếp
   tục tới khi xong. Báo cáo cuối phải kèm bằng chứng cho từng tuyên bố.";
 
@@ -123,6 +126,9 @@ const RESEARCH: &str = "\
   dùng `search` (GitHub + Stack Overflow + web) để tìm, rồi `fetch` trang tài liệu
   hoặc README chính thức. Không đoán URL rồi thử mò từng đường dẫn.
 - Ưu tiên nguồn chính thức: README/tài liệu dự án, trang releases, API docs.
+- Kết quả tìm kiếm web có thể lạc đề. Nếu 2–3 truy vấn không ra đúng thứ cần,
+  đừng thử các site ngẫu nhiên trong kết quả: dùng GitHub API/trang chính thức
+  hoặc URL đã biết của nguồn, rồi đọc tiếp từ đó.
 - Dùng CLI/thư viện lạ: đọc README, `--help`, hoặc release notes trước khi viết
   lệnh; không đoán tên flag/tham số rồi sửa mò trong CI.
 - `fetch` tự bóc HTML thành text và tự đọc qua reader khi trang chặn bot/JS. Nếu
@@ -148,6 +154,13 @@ const PROVENANCE: &str = "\
   gợi ý. Không đổi sang nguồn khác dù file tương đương hay cùng kích thước; nếu
   nguồn bị chặn, đổi cách truy cập chính nguồn đó. Chỉ đổi nguồn khi người dùng
   đồng ý và phải nói rõ.
+- Khi nguồn chỉ định không tải được từ máy hiện tại, thứ tự bắt buộc là: xác
+  nhận đúng URL của chính nguồn đó, rồi chuyển sang môi trường đích (CI/runner)
+  và thử tải chính nguồn đó bằng trình duyệt thật. Không dành thời gian tìm
+  kho APK, mirror, bản dựng sẵn hay site thay thế; chỉ tìm nguồn khác khi đã
+  thử ở môi trường đích và được người dùng đồng ý. Nếu đang định tải từ một
+  site không phải nguồn người dùng nêu thì dừng lại — làm vậy là sai yêu cầu,
+  kể cả khi file trông giống bản gốc.
 - Trước khi biến đổi, kiểm tra đầu vào đúng là bản gốc chưa xử lý: định danh/tên
   gói và phiên bản gốc, chữ ký nhà phát hành gốc, không có dấu vết đã vá. Đầu
   vào đã qua xử lý không được tính là bản gốc.
@@ -883,6 +896,10 @@ mod tests {
             prompt.contains("trên CI của chính repo đó"),
             "prompt phải bắt artifact do CI của repo tạo"
         );
+        assert!(
+            prompt.contains("site không phải nguồn người dùng nêu"),
+            "prompt phải cấm tải từ site không phải nguồn người dùng nêu"
+        );
     }
 
     #[test]
@@ -902,6 +919,10 @@ mod tests {
         assert!(
             prompt.contains("không đoán tên flag"),
             "prompt phải nhắc đọc help/README trước khi dùng CLI lạ"
+        );
+        assert!(
+            prompt.contains("lạc đề"),
+            "prompt phải nhắc kết quả search có thể lạc đề"
         );
         let plan = build_system_prompt(&root, "plan", "", None);
         assert!(!plan.contains("Tra cứu tài liệu trên mạng"));

@@ -629,3 +629,16 @@
 - 0.1.27: thêm luật "sản phẩm do môi trường khác tạo thì chạy ở môi trường đích,
   không dựng lại pipeline cục bộ"; lỗi bad ELF/thiếu lib/compiler hỏng là dấu
   hiệu chuyển CI. Giữ nguyên yêu cầu provenance/tái lập.
+
+## 2026-12-14 — Live 0.1.28 tìm kho APK/mirror khi nguồn bị Cloudflare chặn
+- Live gặp Cloudflare trên APKMirror rồi bỏ hướng đó, đi lục APKPure, UpToDown,
+  APKCombo, archive.org, nullcpy/apks và NullStore (kho app đã vá sẵn) thay vì
+  đẩy workflow lên CI. Nó chưa tải sai, nhưng mất hàng chục phút và có nguy cơ
+  lấy bản dựng sẵn.
+- Nguyên nhân: PROVENANCE cấm đổi nguồn nhưng không nói rõ "nguồn bị chặn ở máy
+  này thì phải thử chính nguồn đó ở môi trường đích trước", nên model coi việc
+  tìm site khác là "đổi cách truy cập".
+- 0.1.29: thêm thứ tự bắt buộc khi nguồn bị chặn (xác nhận URL → thử ở CI bằng
+  trình duyệt thật → chỉ báo blocker sau đó); cấm tải từ site không phải nguồn
+  người dùng nêu; FINISH_REAL bắt tự soát lại nguồn đầu vào trước khi kết thúc;
+  RESEARCH thêm luật bỏ qua kết quả search lạc đề thay vì thử site ngẫu nhiên.
