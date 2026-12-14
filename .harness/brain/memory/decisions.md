@@ -707,3 +707,17 @@
   trong CI, ghi rõ cách xác minh.
 - Version 0.1.33; test `prompt_requires_source_provenance_and_reproducible_artifact`
   kiểm tra 3 luật mới.
+
+## 2026-12-14 — Sửa lỗi tự sửa file của harness và ngăn "thành công" không có bằng chứng
+- Bối cảnh: harness tự sửa Web UI bị kẹt ở `edit`: `read` trả nội dung đã che
+  secret (`[REDACTED:assignment]`), `oldString` vì thế không khớp file thật;
+  lượt đó lại kết thúc `succeeded` dù phản hồi cuối rỗng, chưa commit/PR.
+- Lựa chọn: (1) không che biểu thức code khi redact; (2) `edit` khớp nhãn
+  redaction và điền lại nội dung gốc; (3) phản hồi rỗng thử lại 2 lần rồi báo
+  failed; (4) `success_without_evidence` là block, không phải warning.
+- Lý do: model không thể tự sửa nếu nội dung nó thấy khác nội dung file, và
+  không được phép tự nhận hoàn thành khi chỉ có diff/GitHub CLI mà không có
+  kết quả test/build/CI sau lần sửa cuối.
+- Hệ quả: PR #1 (ee59f49) xanh CI, đã cài binary mới lên server 8787; lượt sau
+  harness làm được PR #2 (9664f5d) nhưng vẫn có warning `success_without_evidence`
+  → phát hiện thêm các lỗ hổng UI, cần vòng sửa tiếp.

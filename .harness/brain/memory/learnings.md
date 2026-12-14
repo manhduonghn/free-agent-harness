@@ -351,3 +351,14 @@
   `gh api .../artifacts/<id>/zip`, kiểm sha256 với log, `unzip -t`, rồi so
   dex/entry/resources với APK stock. Bản Morphe thật cho thấy dex 8 → 15,
   entry 16.946 → 18.232 và nhiều `res/.../morphe_*`, khác hẳn một file mock.
+
+- Lượt harness "xong việc" không đồng nghĩa yêu cầu đã đáp ứng: PR #2 merge
+  xanh CI nhưng diff vẫn chưa khôi phục ảnh đính kèm, phần đang stream, vị trí
+  cuộn (openSession render(true) cuộn đáy ngay sau khi restore), và chưa đồng bộ
+  info/models/agents khi bấm refresh. Phải đọc diff đối chiếu từng tiêu chí.
+- `verified=false` + warning `success_without_evidence` vẫn cho phép `succeeded`
+  là điểm mù của verifier; đã đổi thành block và thêm unit test.
+- Khi cần binary mới để kiểm chứng trên thiết bị: CI job Android đã được bổ
+  sung upload artifact; tải bằng `gh run download`, backup binary cũ, rename
+  rồi copy (tránh truncate file đang chạy), khởi động lại server với
+  `HARNESS_WEB` trỏ thẳng vào `web/` để sửa UI không cần restart lần sau.
