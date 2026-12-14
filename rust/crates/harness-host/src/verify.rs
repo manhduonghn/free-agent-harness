@@ -581,7 +581,10 @@ impl ExecutionVerifier {
                 .unwrap_or("")
                 .to_string();
             let edits_before = self.edits_since_verify;
-            if self.verify_command.is_some() && is_verify_command(&command) {
+            // Kể cả khi repo không có lệnh test nhận diện được (verify_command
+            // = None), CI/`node --check` vẫn là bằng chứng kiểm chứng thật;
+            // nếu bỏ qua ở đây thì mọi lần xong việc đều bị coi là chưa verified.
+            if is_verify_command(&command) {
                 issues.extend(self.record_verify(&command, result, self.step));
                 progress = ok && (new_call || edits_before > 0);
                 self.set_phase("verify");
@@ -1022,10 +1025,14 @@ impl ExecutionVerifier {
             // lệnh test khác vừa pass (regression của lệnh cũ vẫn còn).
             verified = Some(false);
         }
-        if !self.changed.is_empty() && verified == Some(false) && claims_success(answer) {
-            warnings.push(VerificationIssue::warn(
+        if !self.changed.is_empty() && verified != Some(true) && claims_success(answer) {
+            // Không cho kết thúc "succeeded" khi có file thay đổi nhưng chưa có
+            // bằng chứng kiểm chứng (test/build/CI sau lần sửa cuối). Đây là lỗi
+            // từng xảy ra: model tuyên bố "complete and verified" dù chỉ đọc
+            // diff và chạy `gh run list`, không có kết quả kiểm chứng nào.
+            blocks.push(VerificationIssue::block(
                 "success_without_evidence",
-                "Câu trả lời tuyên bố hoàn thành nhưng chưa có bằng chứng kiểm chứng.",
+                "Câu trả lời tuyên bố hoàn thành nhưng chưa có bằng chứng kiểm chứng (test/build/CI sau lần sửa cuối).",
             ));
         }
 
@@ -1087,6 +1094,11 @@ impl ExecutionVerifier {
         if warnings.iter().any(|issue| issue.code == "no_test_command") {
             lines.push(format!(
                 "{index}. Không có bộ test tự động: nêu rõ đã kiểm tra gì và phần nào chưa xác nhận."
+            ));
+        }
+        if blocks.iter().any(|issue| issue.code == "success_without_evidence") {
+            lines.push(format!(
+                "{index}. Chạy lệnh kiểm chứng thật sau lần sửa cuối (test/build/CI) và đọc kết quả, hoặc trả lời rõ rằng công việc chưa kiểm chứng xong thay vì tuyên bố hoàn thành."
             ));
         }
         if let Some(run) = &self.last_auto {
@@ -1325,10 +1337,25 @@ fn is_verify_command(command: &str) -> bool {
         return true;
     }
     let tokens = command_tokens(command);
+    let joined = tokens.join(" ");
+    // CI là môi trường kiểm chứng chính của repo này: `gh pr checks --watch`
+    // và `gh run watch --exit-status` trả về 0 khi mọi job xanh.
+    if (joined.starts_with("gh pr checks ") && joined.contains("--watch"))
+        || (joined.starts_with("gh run watch ") && joined.contains("--exit-status"))
+    {
+        return true;
+    }
     let mut index = 0;
     while index < tokens.len() {
         let word = tokens[index].as_str();
         if matches!(word, "ruff" | "eslint" | "tsc") {
+            return true;
+        }
+        // Web UI là JS thuần: `node --check` là kiểm chứng cú pháp thật.
+        if word == "node" && tokens.get(index + 1).map(String::as_str) == Some("--check") {
+            return true;
+        }
+        if word == "bash" && tokens.get(index + 1).map(String::as_str) == Some("-n") {
             return true;
         }
         if index + 1 < tokens.len() {
@@ -1711,6 +1738,76 @@ mod tests {
         verifier.begin_step(3);
         assert_eq!(codes(&verifier.end_step()), vec!["no_progress_stop"]);
         assert!(verifier.take_stop().is_some());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ci_checks_and_js_syntax_count_as_verify_commands() {
+        for command in [
+            "gh pr checks 3 --watch --exit-status",
+            "gh run watch 123 --exit-status",
+            "node --check web/app.js",
+            "bash -n install.sh",
+        ] {
+            assert!(is_verify_command(command), "{command}");
+        }
+        assert!(!is_verify_command("gh run list --limit 3"));
+        assert!(!is_verify_command("git diff --stat"));
+    }
+
+    #[test]
+    fn ci_watch_counts_as_evidence_without_local_test_command() {
+        let root = workspace("ci-evidence");
+        fs::write(root.join("a.py"), "x\n").unwrap();
+        let mut verifier = ExecutionVerifier::new(&root, &VerifyConfig::default(), "build");
+        verifier.begin_turn("sửa file");
+        verifier.begin_step(1);
+        verifier.observe_tool(
+            "write",
+            &args(r#"{"path":"a.py","content":"x"}"#),
+            &ok("wrote"),
+        );
+        verifier.begin_step(2);
+        let issues = verifier.observe_tool(
+            "bash",
+            &args(r#"{"command":"gh pr checks 3 --watch --exit-status"}"#),
+            &ok("all checks passed"),
+        );
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(verifier.verified_evidence(), Some(true));
+        let decision = verifier.finalize("đã xong", 2);
+        assert!(decision.can_complete(), "{:?}", codes(&decision.blocks));
+        assert_eq!(decision.verified, Some(true));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn claims_success_without_evidence_is_blocked() {
+        let root = workspace("success-evidence");
+        fs::write(root.join("a.py"), "x\n").unwrap();
+        let mut verifier = ExecutionVerifier::new(&root, &VerifyConfig::default(), "build");
+        verifier.begin_turn("sửa file");
+        verifier.begin_step(1);
+        verifier.observe_tool(
+            "write",
+            &args(r#"{"path":"a.py","content":"x"}"#),
+            &ok("wrote"),
+        );
+        verifier.begin_step(2);
+        verifier.observe_tool("read", &args(r#"{"path":"a.py"}"#), &ok("x"));
+
+        let decision = verifier.finalize("đã xong", 2);
+        assert!(
+            codes(&decision.blocks).contains(&"success_without_evidence"),
+            "{:?}",
+            codes(&decision.blocks)
+        );
+        assert!(!decision.can_complete());
+
+        // Nếu model nói rõ chưa kiểm chứng xong thì được kết thúc, nhưng không
+        // được tự nhận đã hoàn thành.
+        let honest = verifier.finalize("chưa kiểm chứng xong", 2);
+        assert!(!codes(&honest.blocks).contains(&"success_without_evidence"));
         let _ = fs::remove_dir_all(root);
     }
 
