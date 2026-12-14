@@ -642,3 +642,11 @@
   trình duyệt thật → chỉ báo blocker sau đó); cấm tải từ site không phải nguồn
   người dùng nêu; FINISH_REAL bắt tự soát lại nguồn đầu vào trước khi kết thúc;
   RESEARCH thêm luật bỏ qua kết quả search lạc đề thay vì thử site ngẫu nhiên.
+
+## 2026-12-14 — `/tmp` trên thiết bị không ghi được, tool bash cần TMPDIR
+- Live chạy `curl -o /tmp/morphe-desktop.jar` và nhận exit 23 (write error) lặp
+  lại; `/tmp` thuộc user `shell`, mode 0771, app không ghi được. Đây là lỗi môi
+  trường dễ gặp với `mktemp`, `pip`, script tạm.
+- 0.1.30: thêm `brain::writable_tmp_dir()` (thử TMPDIR cũ, `$HOME/.cache/harness/
+  tmp`, `$HOME/.opencode/tmp`, `$PREFIX/tmp`, `/tmp`), đặt `TMPDIR` cho mọi lệnh
+  `bash`, và báo đường dẫn ghi được trong `doctor`/environment report.

@@ -3084,6 +3084,11 @@ fn run_shell(
 ) -> Result<(String, String, Option<i32>, bool), String> {
     let mut shell = shell_command(command);
     prepend_path(&mut shell, extra_path);
+    // Android: `/tmp` thường không ghi được; đặt TMPDIR vào thư mục thật để
+    // `mktemp`, `curl` tạm, `pip`… không lỗi ghi khó hiểu.
+    if let Some(tmp) = crate::brain::writable_tmp_dir() {
+        shell.env("TMPDIR", tmp);
+    }
     run_command(&mut shell, cwd, timeout, "shell", cancel)
 }
 

@@ -536,6 +536,39 @@ pub fn install_command(pm: &str, tools: &[&str]) -> Option<String> {
     })
 }
 
+/// Trả về thư mục tạm ghi được. Trên Android `/tmp` thường thuộc user khác nên
+/// `curl -o /tmp/...`, `mktemp` mặc định hay script tạm có thể lỗi ghi.
+pub fn writable_tmp_dir() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = env::var_os("TMPDIR") {
+        if !dir.is_empty() {
+            candidates.push(PathBuf::from(dir));
+        }
+    }
+    if let Some(home) = env::var_os("HOME") {
+        candidates.push(PathBuf::from(&home).join(".cache/harness/tmp"));
+        candidates.push(PathBuf::from(home).join(".opencode/tmp"));
+    }
+    if let Some(prefix) = env::var_os("PREFIX") {
+        candidates.push(PathBuf::from(prefix).join("tmp"));
+    }
+    candidates.push(PathBuf::from("/tmp"));
+    for dir in candidates {
+        if fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let probe = dir.join(format!(".harness-probe-{}", std::process::id()));
+        match fs::write(&probe, b"") {
+            Ok(()) => {
+                let _ = fs::remove_file(&probe);
+                return Some(dir);
+            }
+            Err(_) => continue,
+        }
+    }
+    None
+}
+
 pub fn environment_report(workdir: &Path) -> String {
     let report = detect_tools();
     let pm = detect_package_manager();
@@ -571,6 +604,12 @@ pub fn environment_report(workdir: &Path) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!("- lệnh thực tế: {alt}"));
+    }
+    if let Some(tmp) = writable_tmp_dir() {
+        lines.push(format!(
+            "- thư mục tạm ghi được: {} (dùng đường dẫn này thay `/tmp`; `/tmp` trên thiết bị có thể không ghi được)",
+            tmp.display()
+        ));
     }
 
     let mut needed_missing: Vec<String> = Vec::new();
@@ -952,9 +991,21 @@ mod tests {
         assert!(report.contains("package manager:"));
         assert!(report.contains("- đã có:"));
         assert!(report.contains("- còn thiếu:"));
+        assert!(
+            report.contains("thư mục tạm ghi được"),
+            "report phải chỉ ra thư mục tạm ghi được"
+        );
         assert!(which("harness-tool-khong-ton-tai-xyz").is_none());
         let prompt = build_system_prompt(&root, "build", "", None);
         assert!(prompt.contains("Công cụ trong môi trường"));
+    }
+
+    #[test]
+    fn writable_temp_dir_is_writable() {
+        let dir = writable_tmp_dir().expect("phải tìm được thư mục tạm ghi được");
+        let probe = dir.join(format!(".harness-test-{}", std::process::id()));
+        fs::write(&probe, b"x").expect("ghi được vào thư mục tạm");
+        let _ = fs::remove_file(&probe);
     }
 
     #[test]
