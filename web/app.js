@@ -84,8 +84,54 @@ var state = {
   askActive: null,
   askSending: false,
   askSyncing: false,
-  askDone: /* @__PURE__ */ new Set()
+  askDone: /* @__PURE__ */ new Set(),
+  // Persisted UI state
+  currentSessionId: localStorage.getItem("fh.sessionId") || null,
+  draftPrompt: localStorage.getItem("fh.draftPrompt") || "",
+  pendingImages: [],
+  scrollTop: 0,
+  openToolIds: new Set(),
+  // For tracking if we've done initial restore
+  restored: false
 };
+
+// Persist UI state to localStorage
+function persistUIState() {
+  try {
+    localStorage.setItem("fh.sessionId", state.currentSessionId || "");
+    localStorage.setItem("fh.draftPrompt", state.draftPrompt || "");
+    localStorage.setItem("fh.scrollTop", String(state.scrollTop || 0));
+    localStorage.setItem("fh.openToolIds", JSON.stringify(Array.from(state.openToolIds || [])));
+  } catch (e) {
+    // Ignore localStorage errors (private browsing, quota, etc.)
+  }
+}
+
+// Restore UI state from localStorage
+function restoreUIState() {
+  try {
+    state.currentSessionId = localStorage.getItem("fh.sessionId") || null;
+    state.draftPrompt = localStorage.getItem("fh.draftPrompt") || "";
+    state.scrollTop = parseInt(localStorage.getItem("fh.scrollTop") || "0", 10);
+    const openTools = localStorage.getItem("fh.openToolIds");
+    if (openTools) {
+      state.openToolIds = new Set(JSON.parse(openTools));
+    }
+  } catch (e) {
+    // Ignore localStorage errors
+  }
+}
+
+// Clear persisted session state (on logout, new session, etc.)
+function clearPersistedSessionState() {
+  try {
+    localStorage.removeItem("fh.sessionId");
+    localStorage.removeItem("fh.draftPrompt");
+    localStorage.removeItem("fh.scrollTop");
+    localStorage.removeItem("fh.openToolIds");
+  } catch (e) {
+  }
+}
 
 // src/dom.ts
 var toastTimer;
@@ -329,7 +375,14 @@ function renderMessages(forceScroll = false) {
     els.messages.appendChild(messageRow(message));
   }
   if (state.live || state.liveReasoning) updateLiveNode();
-  if (keepBottom) scrollToBottom(true);
+  if (keepBottom) {
+    scrollToBottom(true);
+  } else if (state.scrollTop > 0) {
+    // Restore scroll position
+    requestAnimationFrame(() => {
+      els.messages.scrollTop = state.scrollTop;
+    });
+  }
   refreshStatus();
 }
 function messageRow(message) {
@@ -402,7 +455,8 @@ function messageRow(message) {
   const box = document.createElement("div");
   box.className = "assistant";
   const parts = Array.isArray(message.content) ? message.content : [];
-  for (const part of parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
     if (part.type === "reasoning" && state.reasoning) {
       const details = document.createElement("details");
       details.className = "reasoning";
@@ -419,7 +473,7 @@ function messageRow(message) {
       div.innerHTML = renderText(part.text || "");
       box.appendChild(div);
     } else if (part.type === "tool") {
-      box.appendChild(toolCard(part));
+      box.appendChild(toolCard(part, i));
     }
   }
   if (message.model && message.model.id) {
@@ -431,7 +485,7 @@ function messageRow(message) {
   row.appendChild(box);
   return row;
 }
-function toolCard(part) {
+function toolCard(part, index) {
   const card = document.createElement("div");
   let status = part.state && part.state.status || "running";
   // Nếu session không còn busy nhưng log bị thiếu tool.result (crash/mất SSE),
@@ -445,6 +499,9 @@ function toolCard(part) {
   if (status === "running" && !sessionBusy) status = "interrupted";
   card.className = "tool";
   card.dataset.status = status;
+  // Generate a unique ID for this tool card based on session, message index, and tool index
+  const toolId = state.current ? state.current.id + "_" + index : "tool_" + index;
+  card.dataset.toolId = toolId;
   const meta = toolLabel(part.name, part.state && part.state.input);
   const head = document.createElement("div");
   head.className = "tool-head";
@@ -497,7 +554,19 @@ function toolCard(part) {
     body.appendChild(label("L\u1ED7i"));
     body.appendChild(preBlock(part.state.error.message));
   }
-  head.addEventListener("click", () => card.classList.toggle("open"));
+  head.addEventListener("click", () => {
+    card.classList.toggle("open");
+    if (card.classList.contains("open")) {
+      state.openToolIds.add(toolId);
+    } else {
+      state.openToolIds.delete(toolId);
+    }
+    persistUIState();
+  });
+  // Restore open state from persisted state
+  if (state.openToolIds.has(toolId)) {
+    card.classList.add("open");
+  }
   if (status === "error" || status === "interrupted") card.classList.add("open");
   card.append(head, body);
   return card;
@@ -801,6 +870,8 @@ async function openSession(id) {
     state.live = "";
     state.liveReasoning = "";
     state.stickBottom = true;
+    state.currentSessionId = id;
+    persistUIState();
     applySessionHeader();
     renderMessages(true);
     renderSessions();
@@ -847,6 +918,8 @@ async function reloadCurrent() {
       state.liveReasoning = "";
       state.stopping = false;
     }
+    // Also sync asks and server settings
+    await Promise.all([syncAsks(), loadServerSettings()]);
     applySessionHeader();
     renderMessages(false);
     renderSessions();
@@ -920,13 +993,12 @@ async function createSession(directory = "", model = null, retried = false) {
   }
   return session;
 }
-const pendingImages = [];
 function renderAttachPreview() {
   const box = els.attachPreview;
   box.innerHTML = "";
-  if (!pendingImages.length) { box.style.display = "none"; return; }
+  if (!state.pendingImages.length) { box.style.display = "none"; return; }
   box.style.display = "flex";
-  pendingImages.forEach((src, i) => {
+  state.pendingImages.forEach((src, i) => {
     const wrap = document.createElement("div");
     wrap.style.cssText = "position:relative;width:56px;height:56px";
     const img = document.createElement("img");
@@ -936,7 +1008,7 @@ function renderAttachPreview() {
     btn.textContent = "×";
     btn.title = "Bỏ ảnh";
     btn.style.cssText = "position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:999px;border:1px solid var(--line);background:var(--bg-card);color:var(--text);font-size:12px;line-height:18px;padding:0";
-    btn.onclick = () => { pendingImages.splice(i, 1); renderAttachPreview(); };
+    btn.onclick = () => { state.pendingImages.splice(i, 1); renderAttachPreview(); persistUIState(); };
     wrap.append(img, btn);
     box.appendChild(wrap);
   });
@@ -950,13 +1022,14 @@ async function addImageFiles(files) {
       reader.onload = () => resolve(String(reader.result || ""));
       reader.readAsDataURL(file);
     });
-    if (dataUrl.startsWith("data:image/")) pendingImages.push(dataUrl);
+    if (dataUrl.startsWith("data:image/")) state.pendingImages.push(dataUrl);
   }
   renderAttachPreview();
+  persistUIState();
 }
 async function sendPrompt() {
   const text = els.prompt.value.trim();
-  const images = pendingImages.slice();
+  const images = state.pendingImages.slice();
   if (!text && !images.length) return;
   els.send.disabled = true;
   try {
@@ -970,7 +1043,7 @@ async function sendPrompt() {
       body: { text, images }
     });
     els.prompt.value = "";
-    pendingImages.length = 0;
+    state.pendingImages.length = 0;
     renderAttachPreview();
     autosize();
     state.messages.push({
@@ -987,6 +1060,7 @@ async function sendPrompt() {
     setBusy(true);
     scheduleReload(700);
     window.setTimeout(loadSessions, 900);
+    persistUIState();
   } catch (err) {
     toast("G\u1EEDi l\u1ED7i: " + err.message, true);
   } finally {
@@ -1041,6 +1115,7 @@ async function deleteSession() {
     state.messages = [];
     state.live = "";
     state.liveReasoning = "";
+    clearPersistedSessionState();
     applySessionHeader();
     renderMessages(true);
     await loadSessions();
@@ -1525,27 +1600,49 @@ function applyTheme(theme) {
 async function boot() {
   applyTheme(state.theme);
   consumeUrlToken();
+  restoreUIState(); // Restore persisted UI state
   els.apiBase.value = state.base === location.origin ? "" : state.base;
   els.apiBase.placeholder = location.origin;
   els.apiSecret.value = state.secret;
   els.defaultDir.value = state.defaultDir;
   els.newDir.value = state.defaultDir;
+  els.prompt.value = state.draftPrompt || "";
+  renderAttachPreview();
   renderMessages(true);
   await loadInfo();
   await Promise.all([loadModels(), loadAgents(), loadServerSettings()]);
   await loadSessions();
-  if (state.sessions.length) {
+  
+  // Restore session if we have a persisted session ID
+  let sessionOpened = false;
+  if (state.currentSessionId) {
+    const session = state.sessions.find(s => s.id === state.currentSessionId);
+    if (session) {
+      await openSession(session.id);
+      sessionOpened = true;
+    }
+  }
+  
+  if (!sessionOpened && state.sessions.length) {
     await openSession(state.sessions[0].id);
   }
+  
   openSSE();
   startPolling();
   syncAsks();
+  state.restored = true;
 }
 els.messages.addEventListener("scroll", () => {
   state.stickBottom = isNearBottom();
+  state.scrollTop = els.messages.scrollTop;
+  persistUIState();
 });
 els.send.addEventListener("click", sendPrompt);
-els.prompt.addEventListener("input", autosize);
+els.prompt.addEventListener("input", () => {
+  autosize();
+  state.draftPrompt = els.prompt.value;
+  persistUIState();
+});
 els.prompt.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -1679,10 +1776,25 @@ byId("settingsCancel").addEventListener("click", () => {
   applyReasoning(localStorage.getItem("fh.reasoning") !== "0");
 });
 byId("refreshBtn").addEventListener("click", async () => {
-  await loadSessions();
-  if (state.current) await reloadCurrent();
+  await fullRefresh();
   toast("\u0110\xE3 t\u1EA3i l\u1EA1i");
 });
+
+async function fullRefresh() {
+  // Sync all state from server
+  await Promise.all([
+    loadSessions(),
+    syncAsks(),
+    loadServerSettings()
+  ]);
+  if (state.current) {
+    await reloadCurrent();
+  }
+  // Reconnect SSE if needed
+  if (!state.sseOk) {
+    openSSE();
+  }
+}
 byId("menuBtn").addEventListener("click", () => {
   if (els.sidebar.classList.contains("open")) closeSidebar();
   else openSidebar();
@@ -1695,9 +1807,7 @@ els.messages.addEventListener("click", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
-    syncAsks();
-    loadSessions();
-    if (state.current) scheduleReload(0);
+    fullRefresh();
   }
 });
 boot().catch((err) => {
