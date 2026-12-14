@@ -127,6 +127,11 @@ const FINISH_REAL: &str = "\
   vừa lỗi: tối đa 2 lần thử để xác nhận, rồi đổi cách truy cập cho cùng nguồn
   (header/User-Agent như trình duyệt, client giả lập TLS, chạy trên CI/runner
   của repo, công cụ khác). Không âm thầm thay bằng nguồn khác.
+- Chặn theo IP (`cf-mitigated: challenge`, trang Cloudflare \"Just a moment\"
+  trả cho mọi request dù đã giả lập TLS) thì retry trong cùng job là vô ích vì
+  runner giữ nguyên IP: phải đổi môi trường (job/run mới, runner OS khác) hoặc
+  lấy file qua đúng link tải của chính nguồn nếu link đó còn truy cập được.
+  Kiểm tra chéo bằng một lần chạy ở môi trường khác trước khi kết luận nguồn hỏng.
 - Trước khi kết thúc, tự soát lại đầu vào đã dùng có đúng nguồn người dùng nêu
   không. Nếu đầu vào đến từ site/kho khác, hoặc là bản đã xử lý sẵn, thì chưa
   hoàn thành — quay lại đúng nguồn, dù tốn thêm thời gian.
@@ -181,6 +186,11 @@ const PROVENANCE: &str = "\
   trang variant/asset → URL cuối cùng, tên file gốc, kích thước, SHA256. Không
   chỉ nói chung \"tải từ site X\"; bằng chứng này phải nằm trong log/repo và
   báo cáo. Nếu log bị nuốt mất URL thì sửa script để nó in ra.
+- Link tải của chính nguồn có key ổn định theo phiên bản (ví dụ
+  `download.php?...&key=` của APKMirror, đã đối chiếu giống nhau qua nhiều
+  session) thì được phép dùng lại đúng link đó khi trang bị chặn, miễn ghi rõ
+  trong provenance là đã dùng link pinned và vẫn kiểm tra kích thước/hash/
+  metadata. Đây không phải đổi nguồn.
 - Xác minh nội dung bằng parser thật, không tin đuôi file hay kích thước: kiểm
   magic bytes; với APK kiểm ZIP có `AndroidManifest.xml` ở gốc (APK đơn) hay
   `base.apk` (APKM bundle); đọc package, versionName/versionCode và chữ ký bằng
@@ -196,7 +206,11 @@ const PROVENANCE: &str = "\
   link run. Không commit APK/artifact lớn vào git; dùng release/artifact của CI.
 - Trước khi báo xong, kiểm tra sản phẩm bằng công cụ thật: định dạng/tính toàn
   vẹn, chữ ký, metadata gói; tải lại từ URL công bố và đối chiếu SHA256. Thiếu
-  bằng chứng thì ghi rõ phần chưa kiểm chứng, không tuyên bố hợp lệ.";
+  bằng chứng thì ghi rõ phần chưa kiểm chứng, không tuyên bố hợp lệ.
+- Nếu máy hiện tại không kết nối được CDN phát hành (timeout tới
+  `release-assets.githubusercontent.com`), đừng coi asset là hỏng: xác minh bằng
+  digest GitHub API trả về (`assets[].digest`) và/hoặc lần tải lại trong CI, rồi
+  nói rõ đã xác minh bằng cách nào. Lỗi mạng một phía không phải bằng chứng sai.";
 
 fn truncate_chars(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
@@ -988,6 +1002,18 @@ mod tests {
         assert!(
             prompt.contains("apksigner verify --print-certs"),
             "prompt phải yêu cầu kiểm chữ ký bằng công cụ thật"
+        );
+        assert!(
+            prompt.contains("runner giữ nguyên IP"),
+            "prompt phải phân biệt chặn theo IP với chặn theo fingerprint"
+        );
+        assert!(
+            prompt.contains("link pinned"),
+            "prompt phải cho phép dùng lại link tải ổn định của chính nguồn"
+        );
+        assert!(
+            prompt.contains("assets[].digest"),
+            "prompt phải chỉ cách xác minh asset khi CDN không truy cập được"
         );
     }
 

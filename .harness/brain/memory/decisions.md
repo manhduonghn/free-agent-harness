@@ -693,3 +693,17 @@
   1561295329), 203.387.308 byte, SHA256 `c50a1b38...` (giống nhau qua 2 run),
   cert Google LLC; output `app.morphe.android.youtube`, apksigner v2 true,
   asset tải lại trong CI khớp SHA256 `32cc58ae...`.
+
+## 2026-12-14 — 0.1.33: luật chặn-theo-IP, link tải pinned, digest khi CDN lỗi
+- Từ live build YouTube: Cloudflare chặn theo IP runner (403 cho mọi profile)
+  dù đã giả lập TLS; retry trong cùng job giữ nguyên IP nên vô ích. Prompt thêm
+  luật: đổi job/run/runner OS hoặc dùng đúng link tải của chính nguồn nếu link
+  còn truy cập được; kiểm tra chéo ở môi trường khác trước khi kết luận nguồn hỏng.
+- Key của `download.php` ổn định theo variant post (đối chiếu 2 session cách 1h),
+  nên cho phép pinned link của chính nguồn kèm ghi chú provenance + kiểm tra
+  size/hash/metadata; không tính là đổi nguồn.
+- Máy không kết nối được `release-assets.githubusercontent.com` không có nghĩa
+  asset hỏng: xác minh bằng `assets[].digest` của GitHub API và/hoặc lần tải lại
+  trong CI, ghi rõ cách xác minh.
+- Version 0.1.33; test `prompt_requires_source_provenance_and_reproducible_artifact`
+  kiểm tra 3 luật mới.
