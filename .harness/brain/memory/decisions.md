@@ -650,3 +650,15 @@
 - 0.1.30: thêm `brain::writable_tmp_dir()` (thử TMPDIR cũ, `$HOME/.cache/harness/
   tmp`, `$HOME/.opencode/tmp`, `$PREFIX/tmp`, `/tmp`), đặt `TMPDIR` cho mọi lệnh
   `bash`, và báo đường dẫn ghi được trong `doctor`/environment report.
+
+## 2026-12-14 — Nguồn APK phải được chứng minh, không chỉ "tải được"
+- Live 0.1.30 tải đúng trang APKMirror nhưng script nuốt log nguồn (chỉ còn
+  "Downloaded ... (194M)") nên không có bằng chứng chuỗi URL; đồng thời đã có
+  lúc chọn nhầm variant BUNDLE (ZIP chứa `base.apk`) làm Morphe NPE
+  `manifest is null`. Kiểm chứng bị hạ chuẩn (`unzip` lỗi → đổi thành cảnh báo)
+  thay vì sửa gốc, và biến đường dẫn bị lẫn stdout của Java.
+- 0.1.31 bổ sung luật: ghi chuỗi nguồn thực tế (release → variant → URL cuối,
+  tên file, size, SHA256); xác minh bằng parser thật (AndroidManifest.xml ở gốc
+  vs base.apk; package/version; apksigner/jarsigner); tên file/URL phải khớp
+  metadata; không nới lỏng kiểm chứng; command substitution chỉ nhận một dòng,
+  log phải ra stderr.

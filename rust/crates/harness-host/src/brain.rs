@@ -97,7 +97,15 @@ const SELF_HEAL: &str = "\
   chế độ không hỏi như `yolo`). Nếu người dùng từ chối, dừng và báo thiếu gì kèm
   lệnh chính xác để họ tự cài; không giả vờ đã sửa xong.
 - Cài xong phải kiểm chứng lại bằng lệnh thật (`curl --version`,
-  `openssl version`, chạy lại lệnh ban đầu) rồi mới báo thành công.";
+  `openssl version`, chạy lại lệnh ban đầu) rồi mới báo thành công.
+- Không nới lỏng kiểm chứng để bước sau chạy được. Nếu kiểm tra thất bại, sửa
+  nguyên nhân (chọn đúng file/variant, sửa lệnh, tách log khỏi stdout) hoặc báo
+  lỗi thật; không đổi kiểm tra thành cảnh báo, không bỏ qua, không hạ chuẩn
+  \"hợp lệ\" chỉ để pipeline xanh.
+- Khi lấy đường dẫn/giá trị bằng command substitution, log của công cụ phải ra
+  stderr và biến chỉ chứa đúng giá trị (một dòng, một file tồn tại). Nếu biến
+  lẫn log/JSON, sửa chỗ sinh log hoặc lọc đúng trường; đừng lấy dòng cuối một
+  cách mò rồi coi là đúng.";
 
 const FINISH_REAL: &str = "\
 ## Hoàn thành việc thật, không dừng giữa chừng
@@ -164,6 +172,19 @@ const PROVENANCE: &str = "\
 - Trước khi biến đổi, kiểm tra đầu vào đúng là bản gốc chưa xử lý: định danh/tên
   gói và phiên bản gốc, chữ ký nhà phát hành gốc, không có dấu vết đã vá. Đầu
   vào đã qua xử lý không được tính là bản gốc.
+- Khi tải file/artifact, ghi lại và in ra chuỗi nguồn thực tế: trang release →
+  trang variant/asset → URL cuối cùng, tên file gốc, kích thước, SHA256. Không
+  chỉ nói chung \"tải từ site X\"; bằng chứng này phải nằm trong log/repo và
+  báo cáo. Nếu log bị nuốt mất URL thì sửa script để nó in ra.
+- Xác minh nội dung bằng parser thật, không tin đuôi file hay kích thước: kiểm
+  magic bytes; với APK kiểm ZIP có `AndroidManifest.xml` ở gốc (APK đơn) hay
+  `base.apk` (APKM bundle); đọc package, versionName/versionCode và chữ ký bằng
+  `aapt`/`aapt2`/`apkanalyzer` hoặc thư viện Python (`pyaxmlparser`, `androguard`),
+  chữ ký bằng `apksigner verify --print-certs` hoặc `jarsigner -verify`. Thiếu
+  tool thì cài trong CI nơi artifact được tạo.
+- Tên file/URL phải khớp metadata. Ví dụ file đuôi `.apk` nhưng thực chất là
+  bundle nhiều APK, hoặc package/version không đúng bản cần vá: coi là sai đầu
+  vào, sửa cách chọn variant và tải lại. Không vá trên file chưa xác minh.
 - Sản phẩm cuối phải do pipeline/script đã commit trong repo tạo ra và tái lập
   được. File tạo tay rồi tải lên không chứng minh được repo làm ra nó; phải có
   lần chạy thật trên CI của chính repo đó sinh ra đúng artifact và dẫn được
@@ -883,6 +904,14 @@ mod tests {
             prompt.contains("trường đích"),
             "prompt phải nhắc chạy ở môi trường đích thay vì dựng lại pipeline cục bộ"
         );
+        assert!(
+            prompt.contains("Không nới lỏng kiểm chứng"),
+            "prompt phải cấm hạ chuẩn kiểm chứng để pipeline xanh"
+        );
+        assert!(
+            prompt.contains("command substitution"),
+            "prompt phải nhắc tách log khỏi stdout khi lấy đường dẫn"
+        );
     }
 
     #[test]
@@ -938,6 +967,18 @@ mod tests {
         assert!(
             prompt.contains("site không phải nguồn người dùng nêu"),
             "prompt phải cấm tải từ site không phải nguồn người dùng nêu"
+        );
+        assert!(
+            prompt.contains("chuỗi nguồn thực tế"),
+            "prompt phải bắt ghi lại chuỗi nguồn thực tế khi tải artifact"
+        );
+        assert!(
+            prompt.contains("`AndroidManifest.xml` ở gốc"),
+            "prompt phải phân biệt APK đơn với APKM bundle"
+        );
+        assert!(
+            prompt.contains("apksigner verify --print-certs"),
+            "prompt phải yêu cầu kiểm chữ ký bằng công cụ thật"
         );
     }
 
