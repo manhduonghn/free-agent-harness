@@ -673,3 +673,23 @@
   `$VAR`, `$(cmd)`, `<placeholder>`, `{{ var }}`) trong cả `redact_secrets` lẫn
   `redact_custom`; secret literal vẫn bị che. Brain thêm luật đọc lại file cấu
   hình/workflow sau khi ghi và coi `[REDACTED` trong nội dung là lỗi.
+
+## 2026-12-14 — APKMirror chặn Cloudflare theo IP runner, không theo fingerprint
+- Run 49236602369 fail toàn bộ 3 attempt với HTTP 403 `cf-mitigated: challenge`
+  ("Just a moment...") dù thử `curl_cffi` impersonate chrome/safari/firefox.
+  Probe 49238003293 (cùng lúc): chrome 403 trên `download.php` nhưng safari và
+  firefox nhận 302 → R2; probe 49238467980 (runner IP khác): cả 3 profile đều
+  200 cho release/variant/download page, Playwright cũng qua. Kết luận: chặn
+  theo IP/subnet là chính, fingerprint chỉ là yếu tố phụ → retry trong cùng job
+  (cùng IP) vô ích, phải đổi runner (run mới) hoặc xoay profile + fallback.
+- Key APKMirror ổn định theo variant post: `download.php?id=15878135&key=7b4707...`
+  giống hệt giữa log CI 06:49 và lần fetch local 07:45; `download.php` 302 sang
+  R2 presigned URL hết hạn ~1h (phải lấy mới mỗi lần), R2 không bị challenge.
+- Cách làm đã kiểm chứng (repo youtube-morphe-patcher, run 49239125088 success):
+  curl_cffi xoay profile cho toàn bộ flow, tự theo 302 và stream từ R2
+  (kiểm tra content-type + số byte), fallback link download.php pinned cho
+  version đã biết, provenance ghi rõ method/reason.
+- Bằng chứng cuối: input `com.google.android.youtube` 21.35.448 (versionCode
+  1561295329), 203.387.308 byte, SHA256 `c50a1b38...` (giống nhau qua 2 run),
+  cert Google LLC; output `app.morphe.android.youtube`, apksigner v2 true,
+  asset tải lại trong CI khớp SHA256 `32cc58ae...`.
