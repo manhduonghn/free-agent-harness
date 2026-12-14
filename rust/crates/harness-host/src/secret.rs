@@ -577,7 +577,23 @@ fn is_reference_match(text: &str, start: usize, end: usize) -> bool {
         .collect();
     let value = slice.rsplit([':', '=']).next().unwrap_or("").trim();
     let value = value.trim_matches(|ch| ch == '"' || ch == '\'' || ch == '`');
-    value.starts_with('$')
+    // Biểu thức code (gọi hàm, truy cập mảng...) không phải literal secret.
+    // Che chúng làm nội dung file đọc được bị sai, khiến `edit` không khớp.
+    value.contains('(')
+        || value.contains(')')
+        || value.contains('[')
+        || value.contains(']')
+        || value.ends_with(';')
+        || value.starts_with("localStorage.")
+        || value.starts_with("sessionStorage.")
+        || value.starts_with("process.env")
+        || value.starts_with("os.environ")
+        || value.starts_with("std::env")
+        || value.starts_with("env.")
+        || value.starts_with("config.")
+        || value.starts_with("state.")
+        || value.starts_with("self.")
+        || value.starts_with('$')
         || value.starts_with("{{")
         || value.starts_with('<')
         || value.starts_with("%(")

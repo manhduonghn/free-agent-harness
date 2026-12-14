@@ -1127,10 +1127,30 @@ impl ToolRuntime {
                 Some(_) => {}
             }
         }
-        let count = text.matches(old).count();
+        let exact_count = text.matches(old).count();
+        let marker_mode = exact_count == 0;
+        let (matches, count): (Vec<(usize, usize, Vec<&str>)>, usize) = if exact_count > 0 {
+            (
+                text.match_indices(old)
+                    .map(|(start, _)| (start, start + old.len(), Vec::new()))
+                    .collect(),
+                exact_count,
+            )
+        } else {
+            let found = find_redaction_matches(&text, old);
+            let found_count = found.len();
+            (found, found_count)
+        };
         if count == 0 {
+            let hint = if old.starts_with("[REDACTED:") {
+                " (oldString bắt đầu bằng nhãn [REDACTED:...]; thêm ngữ cảnh văn bản phía trước nhãn)"
+            } else if !redaction_marker_ranges(old).is_empty() {
+                " (oldString có nhãn [REDACTED:...] nhưng không khớp nội dung gốc; đọc lại file)"
+            } else {
+                ""
+            };
             return Err(format!(
-                "không thấy oldString trong `{relative}`; đọc lại file rồi thử lại"
+                "không thấy oldString trong `{relative}`{hint}; đọc lại file rồi thử lại"
             ));
         }
         let replace_all = optional_bool(args, "replaceAll").unwrap_or(false);
@@ -1140,9 +1160,32 @@ impl ToolRuntime {
             ));
         }
         let updated = if replace_all {
-            text.replace(old, new)
+            let mut out = String::with_capacity(text.len());
+            let mut cursor = 0usize;
+            for (start, end, gaps) in &matches {
+                out.push_str(&text[cursor..*start]);
+                let replacement = if marker_mode {
+                    fill_redaction_markers(new, gaps)?
+                } else {
+                    new.to_string()
+                };
+                out.push_str(&replacement);
+                cursor = *end;
+            }
+            out.push_str(&text[cursor..]);
+            out
         } else {
-            text.replacen(old, new, 1)
+            let (start, end, gaps) = &matches[0];
+            let replacement = if marker_mode {
+                fill_redaction_markers(new, gaps)?
+            } else {
+                new.to_string()
+            };
+            let mut out = String::with_capacity(text.len() + replacement.len());
+            out.push_str(&text[..*start]);
+            out.push_str(&replacement);
+            out.push_str(&text[*end..]);
+            out
         };
         self.capture_checkpoint(&relative)?;
         atomic_write(&path, updated.as_bytes())?;
@@ -1942,6 +1985,107 @@ impl ToolRuntime {
 
 // -- helpers -----------------------------------------------------------
 
+/// Khoảng của các nhãn `[REDACTED:...]` trong chuỗi. Model chỉ nhận bản đã che
+/// secret, nên `oldString` có thể chứa nhãn thay cho nội dung gốc trong file.
+fn redaction_marker_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(found) = text[cursor..].find("[REDACTED:") {
+        let start = cursor + found;
+        let Some(close) = text[start..].find(']') else {
+            break;
+        };
+        let end = start + close + 1;
+        ranges.push((start, end));
+        cursor = end;
+    }
+    ranges
+}
+
+/// Tách chuỗi theo nhãn redaction, trả về các đoạn văn bản và số nhãn.
+fn split_redaction_markers(text: &str) -> (Vec<&str>, usize) {
+    let ranges = redaction_marker_ranges(text);
+    let mut parts = Vec::with_capacity(ranges.len() + 1);
+    let mut cursor = 0usize;
+    for (start, end) in &ranges {
+        parts.push(&text[cursor..*start]);
+        cursor = *end;
+    }
+    parts.push(&text[cursor..]);
+    (parts, ranges.len())
+}
+
+/// Tìm `old` (có nhãn redaction) trong `text`; mỗi nhãn khớp với phần nội dung
+/// gốc bất kỳ (không rỗng) và được trả lại để điền vào `newString`.
+fn find_redaction_matches<'a>(
+    text: &'a str,
+    old: &str,
+) -> Vec<(usize, usize, Vec<&'a str>)> {
+    let (parts, marker_count) = split_redaction_markers(old);
+    if marker_count == 0 || parts[0].is_empty() {
+        // Không có nhãn, hoặc oldString bắt đầu bằng nhãn: không đủ ngữ cảnh
+        // phía trước để xác định nội dung gốc cần giữ.
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    let mut from = 0usize;
+    while from <= text.len() {
+        let Some(found) = text[from..].find(parts[0]) else {
+            break;
+        };
+        let start = from + found;
+        let mut cursor = start + parts[0].len();
+        let mut gaps: Vec<&str> = Vec::with_capacity(marker_count);
+        let mut ok = true;
+        for part in &parts[1..] {
+            match text[cursor..].find(part) {
+                Some(offset) => {
+                    let gap_end = cursor + offset;
+                    gaps.push(&text[cursor..gap_end]);
+                    cursor = gap_end + part.len();
+                }
+                None => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            matches.push((start, cursor, gaps));
+            // Khớp không chồng lấn: lần tìm tiếp theo bắt đầu sau vùng vừa khớp.
+            from = cursor.max(start + 1);
+        } else {
+            from = start + parts[0].len().max(1);
+        }
+        if from > text.len() {
+            break;
+        }
+    }
+    matches
+}
+
+/// Điền nội dung gốc đã khớp vào các nhãn redaction trong `new`.
+fn fill_redaction_markers(new: &str, gaps: &[&str]) -> Result<String, String> {
+    let (parts, marker_count) = split_redaction_markers(new);
+    if marker_count == 0 {
+        return Ok(new.to_string());
+    }
+    if marker_count > gaps.len() {
+        return Err(format!(
+            "newString chứa {marker_count} nhãn [REDACTED:...] nhưng oldString chỉ khớp {} vùng; không thể khôi phục nội dung gốc",
+            gaps.len()
+        ));
+    }
+    let mut out = String::with_capacity(new.len());
+    for (index, part) in parts.iter().enumerate() {
+        out.push_str(part);
+        if index < marker_count {
+            out.push_str(gaps[index]);
+        }
+    }
+    Ok(out)
+}
+
 fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -1950,7 +2094,6 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
     }
     hash
 }
-
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     let metadata = fs::metadata(path).ok()?;
     if !metadata.is_file() {
@@ -3897,6 +4040,51 @@ mod tests {
         );
         assert!(!missing.ok);
         assert!(missing.output.contains("không thấy oldString"));
+    }
+
+    #[test]
+    fn edit_accepts_redaction_markers_without_writing_them() {
+        let mut tools = runtime("redaction-edit");
+        let original = "const state = {\n  secret: localStorage.getItem(\"fh.secret\") || \"\",\n};\n";
+        let written = tools.execute(
+            "write",
+            &args(&[("path", s("app.js")), ("content", s(original))]),
+        );
+        assert!(written.ok, "{}", written.output);
+        let read = tools.execute("read", &args(&[("path", s("app.js"))]));
+        assert!(read.ok, "{}", read.output);
+
+        // Model chỉ thấy bản đã che secret, nên oldString/newString chứa nhãn
+        // thay cho nội dung gốc. Edit phải khớp và giữ nguyên nội dung gốc.
+        let old = "  secret: [REDACTED:assignment] || \"\",\n};\n";
+        let new = "  secret: [REDACTED:assignment] || \"\",\n  draft: \"\",\n};\n";
+        let edited = tools.execute(
+            "edit",
+            &args(&[
+                ("path", s("app.js")),
+                ("oldString", s(old)),
+                ("newString", s(new)),
+            ]),
+        );
+        assert!(edited.ok, "{}", edited.output);
+        let text = fs::read_to_string(tools.root.join("app.js")).unwrap();
+        assert!(
+            text.contains("secret: localStorage.getItem(\"fh.secret\") || \"\","),
+            "{text}"
+        );
+        assert!(text.contains("  draft: \"\",\n"), "{text}");
+        assert!(!text.contains("[REDACTED:"), "{text}");
+
+        // Không khớp được thì báo lỗi, không ghi nhãn vào file.
+        let bad = tools.execute(
+            "edit",
+            &args(&[
+                ("path", s("app.js")),
+                ("oldString", s("[REDACTED:assignment] không tồn tại")),
+                ("newString", s("x")),
+            ]),
+        );
+        assert!(!bad.ok, "{}", bad.output);
     }
 
     #[test]

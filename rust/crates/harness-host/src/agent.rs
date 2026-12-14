@@ -486,6 +486,7 @@ pub fn run_session_with_content(
     }
 
     let started = Instant::now();
+    let mut empty_replies = 0usize;
     for step in 1..=config.max_steps {
         if cancel.load(Ordering::Relaxed) {
             return abort_session(session, result, "cancelled", "người dùng đã dừng lượt");
@@ -613,6 +614,37 @@ pub fn run_session_with_content(
         messages.push(assistant_message(&reply));
         if reply.tool_calls.is_empty() {
             let answer = reply.content.clone().unwrap_or_default();
+            if answer.trim().is_empty() {
+                // Provider đôi khi trả về message rỗng (không tool call, không
+                // nội dung). Không được coi là hoàn thành: thử lại vài lần rồi
+                // báo lỗi rõ ràng thay vì kết thúc "succeeded" mà không có kết quả.
+                empty_replies += 1;
+                let message = format!(
+                    "provider trả về phản hồi rỗng (không nội dung, không tool call), lần {empty_replies}"
+                );
+                let _ = session.append(
+                    "error",
+                    session::object(vec![
+                        ("message", Json::Str(message.clone())),
+                        ("phase", Json::Str("provider".to_string())),
+                    ]),
+                );
+                if empty_replies <= 2 {
+                    messages.push(object(vec![
+                        ("role", Json::Str("user".to_string())),
+                        (
+                            "content",
+                            Json::Str(
+                                "Phản hồi trước bị rỗng. Hãy tiếp tục công việc: gọi tool nếu cần, hoặc trả lời cuối cùng bằng văn bản (kèm kết quả và phần chưa kiểm chứng)."
+                                    .to_string(),
+                            ),
+                        ),
+                    ]));
+                    continue;
+                }
+                return abort_session(session, result, "empty_reply", &message);
+            }
+            empty_replies = 0;
             if let Some(auto) = maybe_auto_verify(&mut verifier, tools, config) {
                 let _ = session.append(
                     "verify.auto_test",
