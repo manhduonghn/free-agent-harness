@@ -619,8 +619,9 @@ pub fn run_session_with_content(
                 // nội dung). Không được coi là hoàn thành: thử lại vài lần rồi
                 // báo lỗi rõ ràng thay vì kết thúc "succeeded" mà không có kết quả.
                 empty_replies += 1;
+                let max_empty_replies = 6usize;
                 let message = format!(
-                    "provider trả về phản hồi rỗng (không nội dung, không tool call), lần {empty_replies}"
+                    "provider trả về phản hồi rỗng (không nội dung, không tool call), lần {empty_replies}/{max_empty_replies}"
                 );
                 let _ = session.append(
                     "error",
@@ -629,13 +630,13 @@ pub fn run_session_with_content(
                         ("phase", Json::Str("provider".to_string())),
                     ]),
                 );
-                if empty_replies <= 2 {
+                if empty_replies < max_empty_replies {
                     messages.push(object(vec![
                         ("role", Json::Str("user".to_string())),
                         (
                             "content",
                             Json::Str(
-                                "Phản hồi trước bị rỗng. Hãy tiếp tục công việc: gọi tool nếu cần, hoặc trả lời cuối cùng bằng văn bản (kèm kết quả và phần chưa kiểm chứng)."
+                                "Phản hồi trước bị rỗng (có thể do model/provider lỗi tạm thời). Hãy tiếp tục công việc ngay: gọi tool nếu cần, hoặc trả lời cuối cùng bằng văn bản rõ ràng (kèm kết quả và phần chưa kiểm chứng). Không được trả về phản hồi rỗng."
                                     .to_string(),
                             ),
                         ),
