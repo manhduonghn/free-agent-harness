@@ -15,11 +15,7 @@ var els = {
   agent: byId("agentSelect"),
   stop: byId("stopBtn"),
   stripState: byId("stripState"),
-  stripSession: byId("stripSession"),
-  stripModel: byId("stripModel"),
-  stripDir: byId("stripDir"),
-  stripProgress: byId("stripProgress"),
-  stripResult: byId("stripResult"),
+  dirText: byId("sessionDirText"),
   rename: byId("renameBtn"),
   remove: byId("deleteBtn"),
   prompt: byId("prompt"),
@@ -845,14 +841,27 @@ function refreshStatus() {
   updateStrip();
 }
 function updateStrip() {
-  if (!els.stripState) return;
-  els.stripState.textContent = state.stopping ? "đang dừng" : state.busy ? "đang chạy" : "sẵn sàng";
-  els.stripSession.textContent = (state.current && state.current.title) || "—";
+  // Trạng thái gọn nằm ngay trong dòng dir của topbar (không thêm hàng riêng):
+  // dir + " · đang chạy/đang dừng" khi bận; tooltip giữ đường dẫn đầy đủ.
+  const dirEl = els.dir;
+  const dirTextEl = els.dirText;
+  const stateEl = els.stripState;
+  if (!dirEl || !dirTextEl || !stateEl) return;
+  const dir = (state.current && state.current.location && state.current.location.directory) || "";
+  const title = (state.current && state.current.title) || "";
   const modelText = (els.model && els.model.value) || (state.current && state.current.model && state.current.model.id) || "";
-  els.stripModel.textContent = modelText ? modelText.replace(/\0/g, " / ") : "—";
-  els.stripDir.textContent = (state.current && state.current.location && state.current.location.directory) || "—";
-  els.stripProgress.textContent = state.busy ? "đang chạy…" : "0 bước";
-  els.stripResult.textContent = (state.current && state.current.outcome) || "—";
+  const modelLabel = modelText ? modelText.replace(/\0/g, " / ") : "";
+  const outcome = (state.current && state.current.outcome) || "";
+  const parts = [];
+  if (title) parts.push(title);
+  if (modelLabel) parts.push(modelLabel);
+  if (outcome) parts.push(outcome);
+  dirTextEl.textContent = dir || "chưa chọn phiên";
+  dirEl.title = parts.length ? parts.join(" · ") + (dir ? " · " + dir : "") : dir || "chưa chọn phiên";
+  const label = state.stopping ? "đang dừng" : state.busy ? "đang chạy" : "";
+  stateEl.textContent = label ? " · " + label : "";
+  stateEl.dataset.state = label ? "busy" : "ready";
+  stateEl.hidden = !label;
 }
 function setBusy(busy) {
   state.busy = !!busy;
@@ -861,6 +870,7 @@ function setBusy(busy) {
   els.stop.disabled = state.stopping;
   els.stop.dataset.state = state.stopping ? "stopping" : "running";
   els.stop.title = state.stopping ? "Đang dừng…" : "Dừng lượt";
+  els.stop.setAttribute("aria-label", state.stopping ? "Đang dừng lượt" : "Dừng lượt");
   updateStrip();
   refreshStatus();
   els.emptyStatus.textContent = backendLabel();
@@ -1097,7 +1107,7 @@ function applySessionHeader() {
   const session = state.current;
   if (!session) {
     els.title.textContent = "Harness Chat";
-    els.dir.textContent = "ch\u01B0a ch\u1ECDn phi\xEAn";
+    els.dirText.textContent = "ch\u01B0a ch\u1ECDn phi\xEAn";
     els.rename.hidden = true;
     els.remove.hidden = true;
     els.stop.hidden = true;
@@ -1105,7 +1115,7 @@ function applySessionHeader() {
     return;
   }
   els.title.textContent = session.title || "Phi\xEAn m\u1EDBi";
-  els.dir.textContent = session.location && session.location.directory || "";
+  els.dirText.textContent = session.location && session.location.directory || "";
   els.rename.hidden = false;
   els.remove.hidden = false;
   if (session.model) {

@@ -2788,6 +2788,7 @@ fn stream_sse(
 /// UI nhúng sẵn để binary tải về chạy được một mình, không cần thư mục `web/`.
 const EMBEDDED_INDEX: &str = include_str!("../../../../web/index.html");
 const EMBEDDED_APP: &str = include_str!("../../../../web/app.js");
+const EMBEDDED_STYLE: &str = include_str!("../../../../web/style.css");
 
 fn web_root() -> PathBuf {
     if let Ok(value) = std::env::var("HARNESS_WEB") {
@@ -2856,6 +2857,15 @@ fn serve_static(stream: &mut TcpStream, path: &str) -> Result<(), String> {
                 200,
                 "text/javascript; charset=utf-8",
                 EMBEDDED_APP.as_bytes(),
+                &[],
+            );
+        }
+        if relative == "style.css" {
+            return write_http(
+                stream,
+                200,
+                "text/css; charset=utf-8",
+                EMBEDDED_STYLE.as_bytes(),
                 &[],
             );
         }
