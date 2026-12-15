@@ -1960,9 +1960,14 @@ els.messages.addEventListener("click", (event) => {
   if (event.target === els.messages) closeSidebar();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
+  if (document.hidden) {
+    persistUIState();
+  } else {
     fullRefresh();
   }
+});
+window.addEventListener("beforeunload", () => {
+  try { persistUIState(); } catch {}
 });
 boot().catch((err) => {
   setStatusOff(err);
