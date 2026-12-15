@@ -14,6 +14,12 @@ var els = {
   model: byId("modelSelect"),
   agent: byId("agentSelect"),
   stop: byId("stopBtn"),
+  stripState: byId("stripState"),
+  stripSession: byId("stripSession"),
+  stripModel: byId("stripModel"),
+  stripDir: byId("stripDir"),
+  stripProgress: byId("stripProgress"),
+  stripResult: byId("stripResult"),
   rename: byId("renameBtn"),
   remove: byId("deleteBtn"),
   prompt: byId("prompt"),
@@ -836,13 +842,26 @@ function refreshStatus() {
   if (els.statusText) els.statusText.textContent = text;
   const dot = state.busy || state.askActive || state.asks.size > 0 ? "busy" : state.sseOk ? "live" : "off";
   if (els.statusDot) els.statusDot.className = "status-dot " + dot;
+  updateStrip();
+}
+function updateStrip() {
+  if (!els.stripState) return;
+  els.stripState.textContent = state.stopping ? "đang dừng" : state.busy ? "đang chạy" : "sẵn sàng";
+  els.stripSession.textContent = (state.current && state.current.title) || "—";
+  const modelText = (els.model && els.model.value) || (state.current && state.current.model && state.current.model.id) || "";
+  els.stripModel.textContent = modelText ? modelText.replace(/\0/g, " / ") : "—";
+  els.stripDir.textContent = (state.current && state.current.location && state.current.location.directory) || "—";
+  els.stripProgress.textContent = state.busy ? "đang chạy…" : "0 bước";
+  els.stripResult.textContent = (state.current && state.current.outcome) || "—";
 }
 function setBusy(busy) {
   state.busy = !!busy;
   if (!state.busy) state.stopping = false;
   els.stop.hidden = !state.busy;
   els.stop.disabled = state.stopping;
-  els.stop.textContent = state.stopping ? "\u0110ang d\u1EEBng\u2026" : "\u25A0 D\u1EEBng";
+  els.stop.dataset.state = state.stopping ? "stopping" : "running";
+  els.stop.title = state.stopping ? "Đang dừng…" : "Dừng lượt";
+  updateStrip();
   refreshStatus();
   els.emptyStatus.textContent = backendLabel();
 }
@@ -1082,6 +1101,7 @@ function applySessionHeader() {
     els.rename.hidden = true;
     els.remove.hidden = true;
     els.stop.hidden = true;
+    updateStrip();
     return;
   }
   els.title.textContent = session.title || "Phi\xEAn m\u1EDBi";
@@ -1093,6 +1113,7 @@ function applySessionHeader() {
   }
   if (session.agent) els.agent.value = session.agent;
   setBusy(!!(session.time && session.time.busy));
+  updateStrip();
 }
 async function createSession(directory = "", model = null, retried = false) {
   const body = {};
