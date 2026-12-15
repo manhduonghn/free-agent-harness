@@ -95,13 +95,78 @@ var state = {
   restored: false
 };
 
+function normalizeMessageTime(msg) {
+  const t = msg && msg.time && msg.time.created;
+  return typeof t === "number" ? t : 0;
+}
+
+function mergeLocalMessages(serverMessages) {
+  const server = Array.isArray(serverMessages) ? serverMessages.slice() : [];
+  const locals = state.messages.filter((m) => m && m.id && String(m.id).startsWith("local_"));
+  if (!locals.length) return server;
+  const serverUserTexts = new Set(
+    server
+      .filter((m) => m && m.type === "user")
+      .map((m) => String(m.text || "").trim())
+      .filter(Boolean)
+  );
+  for (const local of locals) {
+    const text = String(local.text || "").trim();
+    const localTime = normalizeMessageTime(local);
+    const exists = server.some((m) => {
+      if (!m || m.type !== "user") return false;
+      const sameText = String(m.text || "").trim() === text;
+      if (!sameText) return false;
+      const dt = Math.abs(normalizeMessageTime(m) - localTime);
+      // cùng nội dung trong cửa sổ 2 phút coi như đã được server ghi nhận
+      return localTime === 0 || dt < 120000;
+    });
+    if (!exists && (!text || !serverUserTexts.has(text))) server.push(local);
+  }
+  server.sort((a, b) => normalizeMessageTime(a) - normalizeMessageTime(b));
+  return server;
+}
+
+async function fetchSessionEvents(sessionId) {
+  try {
+    const payload = await api("/api/chat/sessions/" + encodeURIComponent(sessionId) + "/events?after=0&limit=5000");
+    return payload && Array.isArray(payload.data) ? payload.data : [];
+  } catch {
+    return [];
+  }
+}
+
+function hydrateLiveFromEvents(events) {
+  if (!Array.isArray(events) || !events.length) return { content: "", reasoning: "" };
+  let lastTurn = -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    const type = events[i] && events[i].type;
+    if (type === "turn.done" || type === "turn.aborted") { lastTurn = i; break; }
+  }
+  let content = "";
+  let reasoning = "";
+  for (let i = lastTurn + 1; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev || ev.type !== "assistant.delta") continue;
+    const data = ev.data || {};
+    const text = typeof data.text === "string" ? data.text : "";
+    if (data.kind === "reasoning") reasoning += text;
+    else content += text;
+  }
+  return { content, reasoning };
+}
+
 // Persist UI state to localStorage
 function persistUIState() {
   try {
     localStorage.setItem("fh.sessionId", state.currentSessionId || "");
     localStorage.setItem("fh.draftPrompt", state.draftPrompt || "");
     localStorage.setItem("fh.scrollTop", String(state.scrollTop || 0));
+    localStorage.setItem("fh.stickBottom", state.stickBottom ? "1" : "0");
     localStorage.setItem("fh.openToolIds", JSON.stringify(Array.from(state.openToolIds || [])));
+    localStorage.setItem("fh.pendingImages", JSON.stringify(state.pendingImages || []));
+    localStorage.setItem("fh.live", state.live || "");
+    localStorage.setItem("fh.liveReasoning", state.liveReasoning || "");
   } catch (e) {
     // Ignore localStorage errors (private browsing, quota, etc.)
   }
@@ -113,10 +178,18 @@ function restoreUIState() {
     state.currentSessionId = localStorage.getItem("fh.sessionId") || null;
     state.draftPrompt = localStorage.getItem("fh.draftPrompt") || "";
     state.scrollTop = parseInt(localStorage.getItem("fh.scrollTop") || "0", 10);
+    const stick = localStorage.getItem("fh.stickBottom");
+    if (stick !== null) state.stickBottom = stick !== "0";
     const openTools = localStorage.getItem("fh.openToolIds");
     if (openTools) {
       state.openToolIds = new Set(JSON.parse(openTools));
     }
+    const pendingImages = localStorage.getItem("fh.pendingImages");
+    if (pendingImages) {
+      state.pendingImages = JSON.parse(pendingImages);
+    }
+    state.live = localStorage.getItem("fh.live") || "";
+    state.liveReasoning = localStorage.getItem("fh.liveReasoning") || "";
   } catch (e) {
     // Ignore localStorage errors
   }
@@ -128,7 +201,11 @@ function clearPersistedSessionState() {
     localStorage.removeItem("fh.sessionId");
     localStorage.removeItem("fh.draftPrompt");
     localStorage.removeItem("fh.scrollTop");
+    localStorage.removeItem("fh.stickBottom");
     localStorage.removeItem("fh.openToolIds");
+    localStorage.removeItem("fh.pendingImages");
+    localStorage.removeItem("fh.live");
+    localStorage.removeItem("fh.liveReasoning");
   } catch (e) {
   }
 }
@@ -348,7 +425,7 @@ function updateLiveNode() {
   refreshStatus();
 }
 function renderMessages(forceScroll = false) {
-  const keepBottom = forceScroll || isNearBottom();
+  const keepBottom = forceScroll || state.stickBottom;
   els.messages.innerHTML = "";
   if (!state.current) {
     els.messages.innerHTML = '<div class="empty"><h2>Ch\xE0o b\u1EA1n \u{1F44B}</h2><div>Ch\u1ECDn m\u1ED9t phi\xEAn ho\u1EB7c t\u1EA1o phi\xEAn m\u1EDBi r\u1ED3i nh\u1EADp y\xEAu c\u1EA7u.</div><div class="pill">' + escapeHtml(
@@ -473,7 +550,7 @@ function messageRow(message) {
       div.innerHTML = renderText(part.text || "");
       box.appendChild(div);
     } else if (part.type === "tool") {
-      box.appendChild(toolCard(part, i));
+      box.appendChild(toolCard(part, i, message.id));
     }
   }
   if (message.model && message.model.id) {
@@ -485,7 +562,7 @@ function messageRow(message) {
   row.appendChild(box);
   return row;
 }
-function toolCard(part, index) {
+function toolCard(part, index, messageId) {
   const card = document.createElement("div");
   let status = part.state && part.state.status || "running";
   // Nếu session không còn busy nhưng log bị thiếu tool.result (crash/mất SSE),
@@ -499,8 +576,16 @@ function toolCard(part, index) {
   if (status === "running" && !sessionBusy) status = "interrupted";
   card.className = "tool";
   card.dataset.status = status;
-  // Generate a unique ID for this tool card based on session, message index, and tool index
-  const toolId = state.current ? state.current.id + "_" + index : "tool_" + index;
+  // Generate a unique ID for this tool card using tool call ID if available,
+  // otherwise fall back to session + messageId + index
+  const toolCallId = part.id || part.callId || part.toolCallId;
+  const toolId = state.current && toolCallId
+    ? state.current.id + "_" + toolCallId
+    : state.current && messageId
+      ? state.current.id + "_" + messageId + "_" + index
+      : state.current
+        ? state.current.id + "_" + index
+        : "tool_" + index;
   card.dataset.toolId = toolId;
   const meta = toolLabel(part.name, part.state && part.state.input);
   const head = document.createElement("div");
@@ -860,21 +945,64 @@ async function loadSessions() {
 }
 async function openSession(id) {
   try {
+    const switching = !state.current || state.current.id !== id;
+    if (switching) {
+      // Giữ local_ messages? Không: chúng thuộc phiên cũ.
+      state.live = "";
+      state.liveReasoning = "";
+      state.stopping = false;
+      state.stickBottom = true;
+      state.scrollTop = 0;
+    }
     const payload = await api(
       "/api/experimental/session/" + encodeURIComponent(id)
     );
     const data = payload && payload.data;
     if (!data) throw new Error("kh\xF4ng c\xF3 d\u1EEF li\u1EC7u phi\xEAn");
     state.current = data.session;
-    state.messages = data.messages || [];
-    state.live = "";
-    state.liveReasoning = "";
-    state.stickBottom = true;
+    const serverMessages = data.messages || [];
+    state.messages = switching ? serverMessages : mergeLocalMessages(serverMessages);
+    const busy = !!(state.current.time && state.current.time.busy);
+
+    // Khi bận: phục hồi phần đang stream từ event log để refresh/poll không mất.
+    if (busy) {
+      const events = await fetchSessionEvents(id);
+      const live = hydrateLiveFromEvents(events);
+      // Ưu tiên nội dung đã nhận qua SSE (mới hơn), nhưng nếu rỗng thì lấy từ log.
+      if (!state.live) state.live = live.content || "";
+      if (!state.liveReasoning) state.liveReasoning = live.reasoning || "";
+      // Nếu log có nhiều hơn (SSE bỏ lỡ), dùng log.
+      if ((live.content || "").length >= (state.live || "").length) state.live = live.content || "";
+      if ((live.reasoning || "").length >= (state.liveReasoning || "").length) state.liveReasoning = live.reasoning || "";
+    } else {
+      state.live = "";
+      state.liveReasoning = "";
+      state.stopping = false;
+    }
+
+    // Giữ vị trí cuộn/trạng thái bám đáy khi khôi phục đúng phiên đã lưu.
+    const savedId = localStorage.getItem("fh.sessionId");
+    const savedScroll = parseInt(localStorage.getItem("fh.scrollTop") || "0", 10);
+    const savedStick = localStorage.getItem("fh.stickBottom");
+    const restoringSame = switching && savedId === id;
+    if (restoringSame) {
+      state.scrollTop = savedScroll > 0 ? savedScroll : 0;
+      state.stickBottom = savedStick === null ? (state.scrollTop <= 0) : (savedStick !== "0");
+    } else if (switching) {
+      state.stickBottom = true;
+      state.scrollTop = 0;
+    }
+    const keepSavedScroll = restoringSame && !state.stickBottom && state.scrollTop > 0;
+
     state.currentSessionId = id;
     persistUIState();
     applySessionHeader();
-    renderMessages(true);
+    renderMessages(state.stickBottom);
     renderSessions();
+    await Promise.all([syncAsks(), loadServerSettings()]);
+    if (keepSavedScroll) {
+      requestAnimationFrame(() => { els.messages.scrollTop = state.scrollTop; });
+    }
     scheduleReload(0);
   } catch (err) {
     toast("Kh\xF4ng m\u1EDF \u0111\u01B0\u1EE3c phi\xEAn: " + err.message, true);
@@ -911,12 +1039,20 @@ async function reloadCurrent() {
     const data = payload && payload.data;
     if (!data) return;
     state.current = data.session;
-    state.messages = data.messages || [];
+    const serverMessages = data.messages || [];
     const busy = !!(state.current.time && state.current.time.busy);
+    state.messages = mergeLocalMessages(serverMessages);
     if (!busy) {
       state.live = "";
       state.liveReasoning = "";
       state.stopping = false;
+    } else {
+      // SSE có thể bỏ lỡ delta (mất kết nối/tab nền). Khôi phục từ event log
+      // và dùng bản dài hơn để không mất phần đang stream sau refresh.
+      const events = await fetchSessionEvents(state.current.id);
+      const live = hydrateLiveFromEvents(events);
+      if ((live.content || "").length >= (state.live || "").length) state.live = live.content || state.live || "";
+      if ((live.reasoning || "").length >= (state.liveReasoning || "").length) state.liveReasoning = live.reasoning || state.liveReasoning || "";
     }
     // Also sync asks and server settings
     await Promise.all([syncAsks(), loadServerSettings()]);
@@ -924,6 +1060,7 @@ async function reloadCurrent() {
     renderMessages(false);
     renderSessions();
     setBusy(busy);
+    persistUIState();
   } catch (err) {
     if (err.status !== 401) console.warn("reload", err.message);
   } finally {
@@ -1043,6 +1180,7 @@ async function sendPrompt() {
       body: { text, images }
     });
     els.prompt.value = "";
+    state.draftPrompt = "";
     state.pendingImages.length = 0;
     renderAttachPreview();
     autosize();
@@ -1608,7 +1746,8 @@ async function boot() {
   els.newDir.value = state.defaultDir;
   els.prompt.value = state.draftPrompt || "";
   renderAttachPreview();
-  renderMessages(true);
+  // Don't force scroll to bottom on initial render - let restoreUIState handle scroll position
+  renderMessages(false);
   await loadInfo();
   await Promise.all([loadModels(), loadAgents(), loadServerSettings()]);
   await loadSessions();
@@ -1629,7 +1768,7 @@ async function boot() {
   
   openSSE();
   startPolling();
-  syncAsks();
+  await Promise.all([syncAsks(), loadServerSettings(), loadInfo(), loadModels(), loadAgents()]);
   state.restored = true;
 }
 els.messages.addEventListener("scroll", () => {
@@ -1781,14 +1920,29 @@ byId("refreshBtn").addEventListener("click", async () => {
 });
 
 async function fullRefresh() {
-  // Sync all state from server
+  // Đồng bộ toàn bộ trạng thái cần thiết từ server (session, transcript, model/agent, settings, ask, info).
+  const prev = state.current ? state.current.id : state.currentSessionId;
   await Promise.all([
+    loadInfo(),
+    loadModels(),
+    loadAgents(),
+    loadServerSettings(),
     loadSessions(),
-    syncAsks(),
-    loadServerSettings()
+    syncAsks()
   ]);
-  if (state.current) {
-    await reloadCurrent();
+  const next = (state.current && state.current.id) || prev;
+  if (next) {
+    const exists = state.sessions.find((s) => s.id === next);
+    if (exists) {
+      await openSession(next);
+    } else if (state.sessions.length) {
+      await openSession(state.sessions[0].id);
+    } else {
+      state.current = null;
+      state.messages = [];
+      applySessionHeader();
+      renderMessages(true);
+    }
   }
   // Reconnect SSE if needed
   if (!state.sseOk) {
@@ -1806,9 +1960,14 @@ els.messages.addEventListener("click", (event) => {
   if (event.target === els.messages) closeSidebar();
 });
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
+  if (document.hidden) {
+    persistUIState();
+  } else {
     fullRefresh();
   }
+});
+window.addEventListener("beforeunload", () => {
+  try { persistUIState(); } catch {}
 });
 boot().catch((err) => {
   setStatusOff(err);
