@@ -95,7 +95,11 @@ var state = {
   scrollTop: 0,
   openToolIds: new Set(),
   // For tracking if we've done initial restore
-  restored: false
+  restored: false,
+  // Live turn tracking (chi tu du lieu that: delta/tool/ask dang co)
+  liveStartedAt: 0,
+  liveTimer: null,
+  liveReasoningOpen: null
 };
 
 function normalizeMessageTime(msg) {
@@ -386,43 +390,121 @@ function ensureLiveNode() {
   node = document.createElement("div");
   node.id = "liveRow";
   node.className = "row assistant";
-  node.innerHTML = '<div class="assistant"><details class="reasoning live-reasoning" id="liveReasoning" open hidden><summary>Suy lu\u1EADn tr\u1EF1c ti\u1EBFp</summary><div class="body" id="liveReasoningBody"></div></details><div class="text" id="liveText"></div><div class="live-indicator" id="liveIndicator"><span class="spinner"></span><span id="liveIndicatorText">\u0110ang tr\u1EA3 l\u1EDDi\u2026</span><span class="dots"><span></span><span></span><span></span></span></div></div>';
+  node.innerHTML = '<div class="assistant"><div class="live-indicator" id="liveIndicator" aria-live="polite"><span class="spinner"></span><span id="liveIndicatorText">\u0110ang tr\u1EA3 l\u1EDDi\u2026</span><span class="live-meta" id="liveMeta"></span><span class="dots"><span></span><span></span><span></span></span></div><details class="reasoning live-reasoning" id="liveReasoning" hidden><summary>Suy lu\u1EADn tr\u1EF1c ti\u1EBFp</summary><div class="body" id="liveReasoningBody"></div></details><div class="text" id="liveText"></div></div>';
   els.messages.appendChild(node);
+  const rb = node.querySelector("#liveReasoning");
+  if (rb) rb.addEventListener("toggle", () => { state.liveReasoningOpen = rb.open; });
   return node;
 }
+function liveToolStats() {
+  let start = 0;
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    if (state.messages[i] && state.messages[i].type === "user") { start = i + 1; break; }
+  }
+  let total = 0;
+  let running = 0;
+  let last = null;
+  for (let i = start; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (!m || m.type !== "assistant") continue;
+    const parts = Array.isArray(m.content) ? m.content : [];
+    for (const part of parts) {
+      if (!part || part.type !== "tool") continue;
+      total++;
+      if (part.state && part.state.status === "running") running++;
+      last = part;
+    }
+  }
+  return { total, running, last };
+}
+function livePhase() {
+  const ask = pendingAsk();
+  if (ask) return { key: "waiting", label: ask.kind === "form" ? "Đang chờ bạn trả lời…" : "Đang chờ bạn phê duyệt…" };
+  if (state.stopping) return { key: "stopping", label: "Đang dừng lượt…" };
+  const tool = runningToolPart();
+  if (tool) {
+    const meta = toolLabel(tool.name, tool.state && tool.state.input);
+    return { key: "tool", label: "Đang " + String(meta.label || "chạy tool").toLowerCase() + "…", tool, meta };
+  }
+  if (state.liveReasoning && !state.live) return { key: "reasoning", label: "Đang suy luận…" };
+  if (state.live) return { key: "answer", label: "Đang trả lời…" };
+  if (state.busy) return { key: "model", label: "Đang gọi model…" };
+  return null;
+}
+function formatElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s + "s";
+  return Math.floor(s / 60) + "m" + String(s % 60).padStart(2, "0") + "s";
+}
+function liveMetaText(phase) {
+  const parts = [];
+  if (state.liveStartedAt) parts.push(formatElapsed(Date.now() - state.liveStartedAt));
+  const stats = liveToolStats();
+  if (stats.total > 0) {
+    parts.push(stats.total + " tool" + (stats.running ? " · " + stats.running + " đang chạy" : ""));
+    if (phase && phase.key === "tool" && phase.meta && phase.meta.detail) parts.push(String(phase.meta.detail).slice(0, 48));
+  }
+  if (state.live) parts.push(state.live.length + " ký tự");
+  if (state.liveReasoning && state.live) parts.push("suy luận " + state.liveReasoning.length + " ký tự");
+  return parts.join(" · ");
+}
+function stopLiveTimer() {
+  if (state.liveTimer !== null) { clearInterval(state.liveTimer); state.liveTimer = null; }
+}
+function startLiveTimer() {
+  if (state.liveTimer !== null) return;
+  state.liveTimer = window.setInterval(() => {
+    const metaEl = document.getElementById("liveMeta");
+    const phase = livePhase();
+    if (metaEl && phase) {
+      const t = liveMetaText(phase);
+      if (metaEl.textContent !== t) metaEl.textContent = t;
+    }
+    refreshStatus();
+  }, 1000);
+}
 function updateLiveNode() {
-  if (!state.live && !state.liveReasoning) {
+  const phase = livePhase();
+  if (!phase && !state.live && !state.liveReasoning) {
     const node2 = document.getElementById("liveRow");
     if (node2) node2.remove();
+    stopLiveTimer();
+    state.liveStartedAt = 0;
     refreshStatus();
     return;
   }
+  if (!state.liveStartedAt) state.liveStartedAt = Date.now();
+  startLiveTimer();
   const node = ensureLiveNode();
   const reasoningBox = node.querySelector("#liveReasoning");
   const reasoningBody = node.querySelector("#liveReasoningBody");
   const text = node.querySelector("#liveText");
   const indicator = node.querySelector("#liveIndicatorText");
+  const metaEl = node.querySelector("#liveMeta");
+  const indicatorBox = node.querySelector("#liveIndicator");
   const showReasoning = state.reasoning && !!state.liveReasoning;
   reasoningBox.hidden = !showReasoning;
-  if (showReasoning && reasoningBody.textContent !== state.liveReasoning) {
-    reasoningBody.textContent = state.liveReasoning;
+  if (showReasoning) {
+    if (state.liveReasoningOpen === null) reasoningBox.open = !state.live;
+    else reasoningBox.open = !!state.liveReasoningOpen;
+    if (reasoningBody.textContent !== state.liveReasoning) {
+      reasoningBody.textContent = state.liveReasoning;
+    }
   }
   if (state.live) {
     text.hidden = false;
     text.innerHTML = renderText(state.live);
   } else if (state.liveReasoning && !state.reasoning) {
     text.hidden = false;
-    text.textContent = "(\u0111ang suy lu\u1EADn\u2026)";
+    text.textContent = "(đang suy luận…)";
   } else {
     text.hidden = true;
     text.innerHTML = "";
   }
-  const tool = runningToolPart();
-  if (tool) {
-    const meta = toolLabel(tool.name, tool.state && tool.state.input);
-    indicator.textContent = "\u0110ang " + String(meta.label || "ch\u1EA1y tool").toLowerCase() + "\u2026";
-  } else {
-    indicator.textContent = state.liveReasoning && !state.live ? "\u0110ang suy lu\u1EADn\u2026" : "\u0110ang tr\u1EA3 l\u1EDDi\u2026";
+  if (phase) {
+    indicator.textContent = phase.label;
+    if (indicatorBox) indicatorBox.dataset.phase = phase.key;
+    if (metaEl) metaEl.textContent = liveMetaText(phase);
   }
   scrollToBottom(false);
   refreshStatus();
@@ -454,7 +536,7 @@ function renderMessages(forceScroll = false) {
   for (const message of state.messages) {
     els.messages.appendChild(messageRow(message));
   }
-  if (state.live || state.liveReasoning) updateLiveNode();
+  if (state.live || state.liveReasoning || state.busy) updateLiveNode();
   if (keepBottom) {
     scrollToBottom(true);
   } else if (state.scrollTop > 0) {
@@ -818,19 +900,8 @@ function runningToolPart() {
   return null;
 }
 function statusLabel() {
-  const ask = pendingAsk();
-  if (ask) return ask.kind === "form" ? "ch\u1EDD b\u1EA1n tr\u1EA3 l\u1EDDi\u2026" : "ch\u1EDD b\u1EA1n ph\xEA duy\u1EC7t\u2026";
-  const tool = runningToolPart();
-  if (tool) {
-    const meta = toolLabel(tool.name, tool.state && tool.state.input);
-    return "\u0111ang " + String(meta.label || "ch\u1EA1y tool").toLowerCase() + "\u2026";
-  }
-  if (state.busy) {
-    if (state.stopping) return "\u0111ang d\u1EEBng l\u01B0\u1EE3t\u2026";
-    if (state.liveReasoning && !state.live) return "\u0111ang suy lu\u1EADn\u2026";
-    if (state.live) return "\u0111ang tr\u1EA3 l\u1EDDi\u2026";
-    return "\u0111ang g\u1ECDi model\u2026";
-  }
+  const phase = livePhase();
+  if (phase) return phase.label.charAt(0).toLowerCase() + phase.label.slice(1);
   if (!state.sseOk && state.connError) return state.connError;
   return state.sseOk ? "tr\u1EF1c tuy\u1EBFn" : "\u0111ang polling";
 }
@@ -866,7 +937,14 @@ function updateStrip() {
 }
 function setBusy(busy) {
   state.busy = !!busy;
-  if (!state.busy) state.stopping = false;
+  if (!state.busy) {
+    state.stopping = false;
+    state.liveStartedAt = 0;
+    state.liveReasoningOpen = null;
+    stopLiveTimer();
+    const liveNode = document.getElementById("liveRow");
+    if (liveNode && !state.live && !state.liveReasoning) liveNode.remove();
+  }
   els.stop.hidden = !state.busy;
   els.stop.disabled = state.stopping;
   els.stop.dataset.state = state.stopping ? "stopping" : "running";

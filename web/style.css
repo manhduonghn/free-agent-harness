@@ -111,9 +111,10 @@ button { cursor: pointer; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .topbar {
   display: flex; align-items: center; gap: 8px;
-  padding: 10px 14px; border-bottom: 1px solid var(--line);
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   backdrop-filter: blur(8px);
+  flex-wrap: nowrap; min-height: 54px;
 }
 .topbar .menu-btn { display: none; }
 .topbar .heading { min-width: 0; flex: 1; }
@@ -245,9 +246,13 @@ html[data-theme="light"] .tool[data-status="error"] .badge { border-color:#e2a5b
 .okdot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex:0 0 auto; }
 .errdot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex:0 0 auto; }
 .live-indicator {
-  display: inline-flex; align-items:center; gap:8px; color: var(--muted);
-  font-size: 12.5px; padding: 8px 0 2px;
+  display: flex; align-items:center; gap:8px; color: var(--muted);
+  font-size: 12.5px; padding: 6px 0 4px; flex-wrap: wrap;
 }
+.live-indicator[data-phase="waiting"] { color: var(--yellow); }
+.live-indicator[data-phase="stopping"] { color: var(--muted); }
+.live-meta { color: var(--muted); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.live-reasoning .body { max-height: 240px; overflow-y: auto; }
 .live-indicator .dots span {
   display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--accent);
   margin-right:3px; animation: pulse 1s infinite;
@@ -421,8 +426,16 @@ dialog.ask-dialog { width: min(520px, calc(100vw - 24px)); }
   }
   .sidebar.open { transform: translateX(0); box-shadow: 20px 0 60px rgba(0, 0, 0, .4); pointer-events: auto; }
   .topbar .menu-btn { display: inline-flex; }
-  .topbar .select { max-width: 120px; }
+  .topbar { gap: 6px; padding: 8px 10px; }
+  .topbar .heading { flex: 1 1 auto; min-width: 0; }
+  .topbar .heading .name { font-size: 14px; }
+  .topbar .heading .dir { font-size: 11px; }
+  .topbar .select { max-width: 118px; height: 36px; padding: 5px 6px; font-size: 13px; }
+  .topbar .select-wrap { gap: 4px; }
+  .topbar .select-wrap .select-icon { display: none; }
   .topbar .agent-select { display: none; }
+  .topbar .icon-btn { width: 36px; height: 36px; }
+  .topbar #renameBtn, .topbar #deleteBtn { display: none; }
   .messages { padding-top: 14px; }
   .hint-note { display: none; }
   .overlay { display: none; position: fixed; inset: 0; background: rgba(15,18,22,.28); z-index: 25; }
