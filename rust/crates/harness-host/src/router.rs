@@ -169,7 +169,8 @@ impl<'a> Router<'a> {
         loop {
             let mut candidates = self.candidates();
             if empty_round > 0 && candidates.len() > 1 {
-                candidates.rotate_left(empty_round % candidates.len());
+                let shift = empty_round % candidates.len();
+                candidates.rotate_left(shift);
             }
             if candidates.is_empty() {
                 return Err(RouterError::NoCandidate);
