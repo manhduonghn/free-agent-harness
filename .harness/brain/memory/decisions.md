@@ -721,3 +721,22 @@
 - Hệ quả: PR #1 (ee59f49) xanh CI, đã cài binary mới lên server 8787; lượt sau
   harness làm được PR #2 (9664f5d) nhưng vẫn có warning `success_without_evidence`
   → phát hiện thêm các lỗ hổng UI, cần vòng sửa tiếp.
+
+## 2026-12-15 — 0.1.34: WebUI tất định khi refresh, tự sửa file và verify chặt hơn
+- Từ tag v0.1.33 (2da0a01) đến 2b83abc có 4 commit, gộp qua PR #1, #3, #4.
+- PR #1 (ee59f49): `read` không che biểu thức code; `edit` khớp và khôi phục
+  nhãn `[REDACTED:*]`; phản hồi rỗng thử lại rồi trả `turn.aborted`/`empty_reply`
+  thay vì `succeeded`.
+- PR #3 (8846bc4): `success_without_evidence` là block khi có file đổi nhưng chưa
+  có bằng chứng kiểm chứng sau lần sửa cuối; CI watch và `node --check` được tính
+  là bằng chứng hợp lệ.
+- PR #4 (2b83abc): WebUI lưu/khôi phục `sessionId`, draft, ảnh đính kèm, vị trí
+  cuộn, `<details>` đang mở và stream `live`/`liveReasoning`; khi session busy
+  hydrate stream từ `events?after=0&limit=5000` (bản dài hơn SSE/log); `fullRefresh()`
+  đồng bộ lại info/model/agent/settings/sessions/approvals/forms rồi mở lại session
+  và nối SSE; không ép cuộn đáy khi restore.
+- Kiểm chứng: CI xanh 49425493947/49425580621/49426047572, Release binaries xanh
+  49426047608; `/web/app.js` trên 8787 khớp repo (md5 `6978c7a492f1f87fc241acf26ae89633`).
+  Chưa kiểm chứng tay trong trình duyệt: reload giữa lượt stream thật, mobile, modal
+  approval/form.
+- Bump `0.1.33` → `0.1.34` trong `Cargo.toml`/`Cargo.lock` để phát hành `v0.1.34`.
