@@ -35,6 +35,7 @@ var els = {
   defaultDir: byId("defaultDir"),
   emptyStatus: byId("emptyStatus"),
   themeBtn: byId("themeBtn"),
+  themeLabel: byId("themeLabel"),
   settingsProvider: byId("settingsProvider"),
   settingsModel: byId("settingsModel"),
   keyList: byId("keyList"),
@@ -478,13 +479,13 @@ function messageRow(message) {
     const imgs = Array.isArray(message.images) ? message.images : [];
     if (imgs.length) {
       const wrap = document.createElement("div");
-      wrap.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px";
+      wrap.className = "msg-images";
       for (const imgPart of imgs) {
         const url = imgPart && imgPart.image_url && imgPart.image_url.url ? imgPart.image_url.url : (imgPart && imgPart.url);
         if (!url) continue;
         const im = document.createElement("img");
         im.src = url;
-        im.style.cssText = "max-width:220px;max-height:220px;border-radius:10px;border:1px solid var(--line)";
+        im.className = "msg-img";
         wrap.appendChild(im);
       }
       bubble.appendChild(wrap);
@@ -511,7 +512,7 @@ function messageRow(message) {
       return row;
     }
     const wrap = document.createElement("div");
-    wrap.style.cssText = "flex:1;min-width:0";
+    wrap.className = "verify-wrap";
     wrap.appendChild(div);
     const details = document.createElement("details");
     details.className = "verify-details";
@@ -523,7 +524,7 @@ function messageRow(message) {
       const line = document.createElement("div");
       const mark = issue.severity === "block" ? "\u26D4 " : "\u26A0\uFE0F ";
       line.textContent = mark + (issue.code ? issue.code + ": " : "") + (issue.message || "");
-      if (issue.severity === "block") line.style.color = "var(--red)";
+      if (issue.severity === "block") line.className = "verify-line block";
       body.appendChild(line);
     }
     details.append(summary, body);
@@ -557,7 +558,7 @@ function messageRow(message) {
   }
   if (message.model && message.model.id) {
     const foot = document.createElement("div");
-    foot.style.cssText = "color:var(--muted);font-size:11px;margin-top:4px";
+    foot.className = "msg-foot";
     foot.textContent = (message.model.providerID || "") + " / " + message.model.id;
     box.appendChild(foot);
   }
@@ -627,13 +628,13 @@ function toolCard(part, index, messageId) {
   } else if (status === "running") {
     body.appendChild(label("Tr\u1EA1ng th\xE1i"));
     const p = document.createElement("div");
-    p.style.cssText = "color:var(--muted);font-size:12.5px;padding:4px 0 2px";
+    p.className = "tool-note";
     p.textContent = part.name === "bash" ? "L\u1EC7nh \u0111ang ch\u1EA1y\u2026 b\u1EA1n c\xF3 th\u1EC3 b\u1EA5m D\u1EEBng \u0111\u1EC3 ng\u1EAFt." : "\u0110ang th\u1EF1c hi\u1EC7n\u2026";
     body.appendChild(p);
   } else if (status === "interrupted" && !output) {
     body.appendChild(label("Tr\u1EA1ng th\xE1i"));
     const p = document.createElement("div");
-    p.style.cssText = "color:var(--muted);font-size:12.5px;padding:4px 0 2px";
+    p.className = "tool-note";
     p.textContent = "Tool không có kết quả cuối (bị dừng/mất kết nối/timeout). Hãy chạy lại nếu cần.";
     body.appendChild(p);
   }
@@ -904,7 +905,7 @@ function renderSessions() {
   els.sessions.innerHTML = "";
   if (!state.sessions.length) {
     const div = document.createElement("div");
-    div.style.cssText = "color:var(--muted);font-size:12.5px;padding:8px 10px";
+    div.className = "sessions-empty";
     div.textContent = "Ch\u01B0a c\xF3 phi\xEAn n\xE0o.";
     els.sessions.appendChild(div);
     return;
@@ -1164,18 +1165,18 @@ async function createSession(directory = "", model = null, retried = false) {
 function renderAttachPreview() {
   const box = els.attachPreview;
   box.innerHTML = "";
-  if (!state.pendingImages.length) { box.style.display = "none"; return; }
-  box.style.display = "flex";
+  if (!state.pendingImages.length) { box.classList.remove("has-items"); return; }
+  box.classList.add("has-items");
   state.pendingImages.forEach((src, i) => {
     const wrap = document.createElement("div");
-    wrap.style.cssText = "position:relative;width:56px;height:56px";
+    wrap.className = "attach-item";
     const img = document.createElement("img");
     img.src = src;
-    img.style.cssText = "width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--line)";
+    img.className = "attach-thumb";
     const btn = document.createElement("button");
     btn.textContent = "×";
     btn.title = "Bỏ ảnh";
-    btn.style.cssText = "position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:999px;border:1px solid var(--line);background:var(--bg-card);color:var(--text);font-size:12px;line-height:18px;padding:0";
+    btn.className = "attach-remove";
     btn.onclick = () => { state.pendingImages.splice(i, 1); renderAttachPreview(); persistUIState(); };
     wrap.append(img, btn);
     box.appendChild(wrap);
@@ -1523,7 +1524,7 @@ function pumpAsk() {
     button.addEventListener("click", () => replyAsk(option));
     els.askOptions.appendChild(button);
   }
-  els.askInputWrap.style.display = approval ? "none" : "";
+  els.askInputWrap.hidden = approval;
   els.askInput.value = "";
   els.askDeny.textContent = approval ? "T\u1EEB ch\u1ED1i" : "B\u1ECF qua";
   els.askSend.textContent = approval ? "Cho ph\xE9p" : "G\u1EEDi";
@@ -1762,7 +1763,7 @@ function applyTheme(theme) {
       state.theme === "light" ? "#f6f7f8" : "#0b0f14"
     );
   }
-  els.themeBtn.textContent = state.theme === "light" ? "\u263E N\u1EC1n t\u1ED1i" : "\u2600 N\u1EC1n s\xE1ng";
+  els.themeLabel.textContent = state.theme === "light" ? "N\u1EC1n t\u1ED1i" : "N\u1EC1n s\xE1ng";
 }
 
 // src/main.ts

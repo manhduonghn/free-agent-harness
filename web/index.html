@@ -25,7 +25,7 @@
     <div class="sessions" id="sessions"></div>
     <div class="side-foot">
       <button class="link-btn" id="settingsBtn"><img class="ui-icon" src="/web/icons/icon-settings.svg" alt="">Kết nối</button>
-      <button class="link-btn" id="themeBtn"><img class="ui-icon" src="/web/icons/icon-theme.svg" alt="">Giao diện</button>
+      <button class="link-btn" id="themeBtn"><img class="ui-icon" src="/web/icons/icon-theme.svg" alt=""><span id="themeLabel">Giao diện</span></button>
     </div>
   </aside>
 
@@ -34,14 +34,14 @@
       <button class="icon-btn menu-btn" id="menuBtn" aria-label="Menu"><img class="ui-icon" src="/web/icons/icon-main.svg" alt=""></button>
       <div class="heading">
         <div class="name" id="sessionTitle">Harness Chat</div>
-        <div class="dir" id="sessionDir" title="chưa chọn phiên"><span id="sessionDirText">chưa chọn phiên</span><span class="dir-state" id="stripState" data-state="ready" hidden></span></div>
+        <div class="dir" id="sessionDir" title="chưa chọn phiên"><img class="ui-icon dir-icon" src="/web/icons/icon-folder.svg" alt=""><span id="sessionDirText">chưa chọn phiên</span><span class="dir-state" id="stripState" data-state="ready" hidden></span></div>
       </div>
-      <select class="select" id="modelSelect" title="Model"></select>
-      <select class="select agent-select" id="agentSelect" title="Agent">
+      <span class="select-wrap" title="Model"><img class="ui-icon select-icon" src="/web/icons/icon-model.svg" alt=""><select class="select" id="modelSelect" aria-label="Model"></select></span>
+      <span class="select-wrap agent-select" title="Agent"><img class="ui-icon select-icon" src="/web/icons/icon-agent.svg" alt=""><select class="select" id="agentSelect" aria-label="Agent">
         <option value="build">build</option>
         <option value="plan">plan</option>
-      </select>
-      <button class="icon-btn stop compact" id="stopBtn" title="Dừng lượt" aria-label="Dừng lượt" data-state="idle" hidden><img class="ui-icon" src="/web/icons/icon-stop.svg" alt=""></button>
+      </select></span>
+      <button class="icon-btn stop" id="stopBtn" title="Dừng lượt" aria-label="Dừng lượt" data-state="idle" hidden><img class="ui-icon" src="/web/icons/icon-stop.svg" alt=""></button>
       <button class="icon-btn" id="renameBtn" title="Đổi tên" aria-label="Đổi tên" hidden><img class="ui-icon" src="/web/icons/icon-rename.svg" alt=""></button>
       <button class="icon-btn danger" id="deleteBtn" title="Xoá phiên" aria-label="Xoá phiên" hidden><img class="ui-icon" src="/web/icons/icon-delete.svg" alt=""></button>
     </header>
@@ -54,16 +54,16 @@
     </div>
 
     <div class="composer-wrap">
-      <div id="attachPreview" style="display:none;padding:0 4px 8px;gap:8px;flex-wrap:wrap"></div>
+      <div id="attachPreview" class="attach-preview"></div>
       <div class="composer">
-        <input id="imageInput" type="file" accept="image/*" multiple style="display:none">
-        <button class="icon-btn" id="attachBtn" title="Đính kèm ảnh" aria-label="Đính kèm ảnh" style="width:38px;height:38px;padding:0;flex:0 0 auto"><img class="ui-icon" src="/web/icons/icon-attach.svg" alt=""></button>
+        <input id="imageInput" class="hidden-input" type="file" accept="image/*" multiple>
+        <button class="icon-btn" id="attachBtn" title="Đính kèm ảnh" aria-label="Đính kèm ảnh"><img class="ui-icon" src="/web/icons/icon-attach.svg" alt=""></button>
         <textarea id="prompt" rows="1" placeholder="Nhập yêu cầu… (Enter gửi, Shift+Enter xuống dòng)"></textarea>
         <button class="send" id="sendBtn" title="Gửi" aria-label="Gửi"><img class="ui-icon" src="/web/icons/icon-send.svg" alt=""></button>
       </div>
       <div class="hint">
         <span class="status-line"><span class="status-dot off" id="statusDot"></span><span id="statusText">đang kết nối…</span><span class="mode-pill" id="modeBadge" hidden></span></span>
-        · có thể đính kèm ảnh (data URL) khi model hỗ trợ vision
+        <span class="hint-note">· có thể đính kèm ảnh (data URL) khi model hỗ trợ vision</span>
       </div>
     </div>
   </main>
@@ -140,7 +140,7 @@
       <label class="check" for="settingsReasoning">
         <input id="settingsReasoning" type="checkbox"> Hiện suy luận trực tiếp của AI
       </label>
-      <label class="check" for="settingsStream" style="margin-top:10px">
+      <label class="check check-spaced" for="settingsStream">
         <input id="settingsStream" type="checkbox"> Stream token theo thời gian thực
       </label>
       <p class="note">Suy luận chỉ hiển thị khi provider trả về trường reasoning. Tắt stream có thể giảm lỗi với provider không hỗ trợ SSE.</p>
@@ -159,7 +159,7 @@
     <div class="ask-session" id="askSession"></div>
     <div class="ask-detail" id="askDetail"></div>
     <div class="ask-options" id="askOptions"></div>
-    <div class="field" id="askInputWrap" style="display:none">
+    <div class="field" id="askInputWrap" hidden>
       <label for="askInput">Câu trả lời khác</label>
       <input id="askInput" autocomplete="off" placeholder="Nhập câu trả lời…">
     </div>
