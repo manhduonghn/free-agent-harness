@@ -162,8 +162,15 @@ impl<'a> Router<'a> {
         on_delta: &mut dyn FnMut(DeltaKind, &str),
     ) -> Result<ChatOutcome, RouterError> {
         let mut waited_s = 0.0_f64;
+        // Model free đôi khi trả 200 OK nhưng message rỗng (không content,
+        // không tool call). Không coi đó là thành công: xoay vòng candidate
+        // để thử model/provider khác trước khi trả lỗi cho agent.
+        let mut empty_round = 0usize;
         loop {
-            let candidates = self.candidates();
+            let mut candidates = self.candidates();
+            if empty_round > 0 && candidates.len() > 1 {
+                candidates.rotate_left(empty_round % candidates.len());
+            }
             if candidates.is_empty() {
                 return Err(RouterError::NoCandidate);
             }
@@ -172,6 +179,9 @@ impl<'a> Router<'a> {
             // có đáng chờ rồi thử lại hay không.
             let mut min_wait = f64::INFINITY;
             let mut retryable_any = false;
+            // Phản hồi rỗng được giữ lại để agent vẫn có đường retry/nhắc
+            // model viết lại nếu mọi candidate đều hỏng theo kiểu này.
+            let mut empty_replies: Vec<(String, String, ChatReply, f64)> = Vec::new();
             // Sự cố mạng (DNS, pipe, TLS) không phải lỗi model: thử lại vài
             // vòng thay vì bỏ cả lượt dài đang có tiến độ.
             let mut transport_retries: u32 = 0;
@@ -200,6 +210,18 @@ impl<'a> Router<'a> {
                 match result {
                     Ok(reply) => {
                         let latency_s = started.elapsed().as_secs_f64();
+                        let content_empty = reply
+                            .content
+                            .as_deref()
+                            .map(|text| text.trim().is_empty())
+                            .unwrap_or(true);
+                        if content_empty && reply.tool_calls.is_empty() && !emitted {
+                            errors.push(format!(
+                                "{provider}/{model}: phản hồi rỗng (không nội dung, không tool call)"
+                            ));
+                            empty_replies.push((provider.clone(), model.clone(), reply, latency_s));
+                            continue;
+                        }
                         self.health.record_success(&provider, &model, latency_s);
                         let _ = self.health.save();
                         return Ok(ChatOutcome {
@@ -255,6 +277,26 @@ impl<'a> Router<'a> {
                     }
                 }
             }
+            // Candidate trả 200 nhưng rỗng: thử các model/provider khác trước.
+            if !empty_replies.is_empty() {
+                if empty_round + 1 < MAX_EMPTY_REPLY_ROUNDS {
+                    empty_round += 1;
+                    eprintln!(
+                        "[router] model trả phản hồi rỗng; thử model/provider khác (vòng {}/{MAX_EMPTY_REPLY_ROUNDS})",
+                        empty_round + 1
+                    );
+                    continue;
+                }
+                let (provider, model, reply, latency_s) = empty_replies
+                    .pop()
+                    .expect("empty_replies không rỗng ở nhánh này");
+                return Ok(ChatOutcome {
+                    provider,
+                    model,
+                    reply,
+                    latency_s,
+                });
+            }
             // Tất cả candidate đều thất bại. Nếu nguyên nhân là rate limit tạm
             // thời và còn ngân sách chờ, ngủ rồi thử lại thay vì bỏ cả lượt.
             if retryable_any && min_wait.is_finite() {
@@ -285,6 +327,9 @@ fn has_api_key(env_name: Option<&str>) -> bool {
     }
 }
 
+/// Số vòng xoay candidate khi model trả phản hồi rỗng (200 OK nhưng không
+/// content/tool call). Mỗi vòng thử một model/provider khác nhau.
+const MAX_EMPTY_REPLY_ROUNDS: usize = 4;
 /// Số vòng thử lại khi lỗi mạng tạm thời; đủ để vượt một cú rớt mạng ngắn.
 const MAX_TRANSPORT_RETRIES: u32 = 8;
 /// Chờ giữa hai vòng thử lại lỗi mạng.
@@ -414,6 +459,37 @@ mod tests {
             .snapshot()
             .iter()
             .any(|row| row.health.errors == 1 && row.health.last_status == Some(500)));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn falls_back_to_next_candidate_after_empty_reply() {
+        let path = std::env::temp_dir().join("harness-router-empty.json");
+        let _ = std::fs::remove_file(&path);
+        let settings = settings(path.to_str().unwrap());
+        let catalog = Catalog::builtin();
+        let health = HealthStore::new(Some(path.clone()));
+        let transport = Arc::new(FakeTransport::default());
+        // Candidate đầu trả 200 OK nhưng message rỗng; candidate sau trả lời tốt.
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":""}}]}"#,
+        );
+        transport.push(
+            200,
+            r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#,
+        );
+        let mut router = Router::with_transport(
+            &settings,
+            &catalog,
+            health,
+            Arc::clone(&transport) as Arc<dyn Transport>,
+        );
+        let outcome = router
+            .chat(&[message("hi")], None, false, &mut |_, _| {})
+            .unwrap();
+        assert_eq!(outcome.reply.text(), "ok");
+        assert_ne!(outcome.model, "nvidia/nemotron-3.5-lightning:free");
         let _ = std::fs::remove_file(&path);
     }
 
