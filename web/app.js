@@ -26,6 +26,7 @@ var els = {
   statusDot: byId("statusDot"),
   statusText: byId("statusText"),
   toast: byId("toast"),
+  shellDock: byId("shellDock"),
   newDialog: byId("newDialog"),
   newDir: byId("newDir"),
   newModel: byId("newModel"),
@@ -99,7 +100,9 @@ var state = {
   // Live turn tracking (chi tu du lieu that: delta/tool/ask dang co)
   liveStartedAt: 0,
   liveTimer: null,
-  liveReasoningOpen: null
+  liveReasoningOpen: null,
+  shellDockOpen: new Set(),
+  shellDockPanelOpen: false
 };
 
 function normalizeMessageTime(msg) {
@@ -259,7 +262,7 @@ function ago(ms) {
   return Math.floor(diff / 864e5) + " ng\xE0y";
 }
 function toolLabel(name, input) {
-  const n = String(name || "tool");
+  const n = String(name || "tool").toLowerCase();
   const inp = input && typeof input === "object" ? input : {};
   const rawPath = inp.path || inp.filePath || inp.cwd || "";
   const path = rawPath ? String(rawPath) : "";
@@ -267,22 +270,44 @@ function toolLabel(name, input) {
   const rawCommand = inp.command ? String(inp.command) : "";
   const cmdShort = rawCommand ? rawCommand.replace(/\s+/g, " ").slice(0, 70) : "";
   const map = {
-    read: ["\u{1F4C4}", "\u0110\u1ECDc file", shortPath || path],
-    write: ["\u270F\uFE0F", "Ghi file", shortPath || path],
-    edit: ["\u{1F6E0}\uFE0F", "S\u1EEDa file", shortPath || path],
-    bash: ["\u{1F4BB}", "Ch\u1EA1y shell", cmdShort],
-    exec: ["\u25B6\uFE0F", "Ch\u1EA1y file", shortPath || path],
-    glob: ["\u{1F50E}", "T\xECm file", String(inp.pattern || "")],
-    grep: ["\u{1F50D}", "T\xECm n\u1ED9i dung", String(inp.pattern || "")],
-    search: ["\u{1F50E}", "T\xECm web", String(inp.query || "")],
-    fetch: ["\u{1F310}", "T\u1EA3i URL", String(inp.url || "")],
-    ls: ["\u{1F4C1}", "Li\u1EC7t k\xEA", shortPath || path || "."],
-    todo: ["\u2611\uFE0F", "C\u1EADp nh\u1EADt vi\u1EC7c", ""],
-    question: ["\u2753", "H\u1ECFi ng\u01B0\u1EDDi d\xF9ng", String(inp.question || "")],
-    task: ["\u{1F9E9}", "Subagent/Task", inp.description ? String(inp.description) : (Array.isArray(inp.tasks) ? inp.tasks.length + " task" : "")]
+    read: ["icon-tool-read", "Đọc file", shortPath || path],
+    write: ["icon-tool-write", "Ghi file", shortPath || path],
+    edit: ["icon-tool-edit", "Sửa file", shortPath || path],
+    multiedit: ["icon-tool-edit", "Sửa nhiều chỗ", shortPath || path],
+    patch: ["icon-tool-patch", "Áp patch", shortPath || path],
+    apply_patch: ["icon-tool-patch", "Áp patch", shortPath || path],
+    bash: ["icon-tool-bash", "Chạy lệnh", cmdShort],
+    shell: ["icon-tool-bash", "Chạy lệnh", cmdShort],
+    exec: ["icon-tool-bash", "Chạy file", shortPath || path],
+    run: ["icon-tool-bash", "Chạy lệnh", cmdShort],
+    glob: ["icon-tool-glob", "Tìm file", String(inp.pattern || inp.path || "")],
+    grep: ["icon-tool-search", "Tìm nội dung", String(inp.pattern || inp.query || "")],
+    search: ["icon-tool-search", "Tìm kiếm", String(inp.query || inp.pattern || "")],
+    codesearch: ["icon-tool-search", "Tìm code", String(inp.query || inp.pattern || "")],
+    websearch: ["icon-tool-web", "Tìm web", String(inp.query || "")],
+    webfetch: ["icon-tool-web", "Tải web", String(inp.url || "")],
+    fetch: ["icon-tool-web", "Tải URL", String(inp.url || "")],
+    ls: ["icon-tool-glob", "Liệt kê", shortPath || path || "."],
+    list: ["icon-tool-glob", "Liệt kê", shortPath || path || "."],
+    todo: ["icon-tool-todo", "Cập nhật việc", ""],
+    todowrite: ["icon-tool-todo", "Cập nhật việc", ""],
+    todoread: ["icon-tool-todo", "Xem việc", ""],
+    plan: ["icon-tool-plan", "Kế hoạch", String(inp.title || "")],
+    question: ["icon-tool-question", "Hỏi người dùng", String(inp.question || "")],
+    task: ["icon-tool-task", "Subagent/Task", inp.description ? String(inp.description) : (Array.isArray(inp.tasks) ? inp.tasks.length + " task" : "")],
+    skill: ["icon-tool-task", "Skill", String(inp.id || inp.name || "")]
   };
-  const meta = map[n] || ["\u2699\uFE0F", n, shortPath || cmdShort || ""];
-  return { icon: meta[0], label: meta[1], detail: meta[2] };
+  const meta = map[n] || ["icon-tool-default", String(name || "tool"), shortPath || cmdShort || String(inp.url || inp.query || inp.pattern || "")];
+  return { iconName: meta[0], label: meta[1], detail: meta[2] };
+}
+function toolIcon(name, extraClass) {
+  const img = document.createElement("img");
+  img.className = "tool-icon" + (extraClass ? " " + extraClass : "");
+  img.src = "/web/icons/" + name + ".svg";
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  return img;
 }
 function label(text) {
   const div = document.createElement("div");
@@ -390,8 +415,10 @@ function ensureLiveNode() {
   node = document.createElement("div");
   node.id = "liveRow";
   node.className = "row assistant";
-  node.innerHTML = '<div class="assistant"><div class="live-indicator" id="liveIndicator" aria-live="polite"><span class="spinner"></span><span id="liveIndicatorText">\u0110ang tr\u1EA3 l\u1EDDi\u2026</span><span class="live-meta" id="liveMeta"></span><span class="dots"><span></span><span></span><span></span></span></div><details class="reasoning live-reasoning" id="liveReasoning" hidden><summary>Suy lu\u1EADn tr\u1EF1c ti\u1EBFp</summary><div class="body" id="liveReasoningBody"></div></details><div class="text" id="liveText"></div></div>';
+  node.innerHTML = '<div class="assistant"><div class="live-indicator" id="liveIndicator" aria-live="polite"><span class="spinner" id="liveSpinner"></span><span id="liveIndicatorText">Đang trả lời…</span><span class="live-meta" id="liveMeta"></span><button type="button" class="live-stop" id="liveStopBtn" title="Dừng lượt" aria-label="Dừng lượt" hidden>Dừng</button><span class="dots" id="liveDots"><span></span><span></span><span></span></span></div><details class="reasoning live-reasoning" id="liveReasoning" hidden><summary>Suy luận trực tiếp</summary><div class="body" id="liveReasoningBody"></div></details><div class="text" id="liveText"></div></div>';
   els.messages.appendChild(node);
+  const stop = node.querySelector("#liveStopBtn");
+  if (stop) stop.addEventListener("click", () => { void interrupt(); });
   const rb = node.querySelector("#liveReasoning");
   if (rb) rb.addEventListener("toggle", () => { state.liveReasoningOpen = rb.open; });
   return node;
@@ -425,6 +452,11 @@ function livePhase() {
   if (tool) {
     const meta = toolLabel(tool.name, tool.state && tool.state.input);
     return { key: "tool", label: "Đang " + String(meta.label || "chạy tool").toLowerCase() + "…", tool, meta };
+  }
+  // Check for tool timeline: list tools from the last assistant message
+  const toolTimeline = toolTimelineParts();
+  if (toolTimeline && toolTimeline.length > 0) {
+    return { key: "toolTimeline", label: toolTimeline.length + " tool" + (toolTimeline.length > 1 ? "s" : "") + " · " + (toolTimeline.filter(t => t.state && t.state.status === "running").length + " đang chạy"), toolTimeline };
   }
   if (state.liveReasoning && !state.live) return { key: "reasoning", label: "Đang suy luận…" };
   if (state.live) return { key: "answer", label: "Đang trả lời…" };
@@ -465,7 +497,7 @@ function startLiveTimer() {
 }
 function updateLiveNode() {
   const phase = livePhase();
-  if (!phase && !state.live && !state.liveReasoning) {
+  if (!phase && !state.live && !state.liveReasoning && !state.stopping) {
     const node2 = document.getElementById("liveRow");
     if (node2) node2.remove();
     stopLiveTimer();
@@ -506,8 +538,91 @@ function updateLiveNode() {
     if (indicatorBox) indicatorBox.dataset.phase = phase.key;
     if (metaEl) metaEl.textContent = liveMetaText(phase);
   }
+  // Nút Dừng trong live + spinner/dots: khi đang dừng thì không xoay giả.
+  const liveStop = node.querySelector("#liveStopBtn");
+  const liveSpinner = node.querySelector("#liveSpinner");
+  const liveDots = node.querySelector("#liveDots");
+  const showStop = !!(state.busy || state.stopping || runningToolPart());
+  if (liveStop) {
+    liveStop.hidden = !showStop;
+    liveStop.disabled = !!state.stopping;
+    liveStop.textContent = state.stopping ? "Đang dừng…" : "Dừng";
+  }
+  if (liveSpinner) liveSpinner.hidden = !!state.stopping;
+  if (liveDots) liveDots.hidden = !!state.stopping;
+
+  // Tool timeline: hiện khi có tool trong lượt hiện tại / busy / stopping.
+  const toolTimeline = toolTimelineParts() || [];
+  const showTimeline = toolTimeline.length > 0 || state.busy || state.stopping;
+  const sig = toolTimeline.map((t) => {
+    const st = (t.state && t.state.status) || "running";
+    const meta = toolLabel(t.name, t.state && t.state.input);
+    return [st, meta.label || t.name || "tool", meta.detail || ""].join("|");
+  }).join("||") + `::${state.busy ? 1 : 0}:${state.stopping ? 1 : 0}`;
+  let timelineEl = node.querySelector(".tool-timeline");
+  if (!showTimeline) {
+    if (timelineEl) timelineEl.remove();
+  } else {
+    if (!timelineEl) {
+      timelineEl = document.createElement("div");
+      timelineEl.className = "tool-timeline";
+      const insertAfter = indicatorBox || node.querySelector("#liveMeta");
+      if (insertAfter) insertAfterElement(insertAfter, timelineEl);
+      else node.appendChild(timelineEl);
+    }
+    if (timelineEl.dataset.sig !== sig) {
+      timelineEl.dataset.sig = sig;
+      timelineEl.innerHTML = "";
+      const header = document.createElement("div");
+      header.className = "tool-timeline-header";
+      const running = toolTimeline.filter((t) => (t.state && t.state.status) === "running").length;
+      header.textContent = "Tool timeline" + (toolTimeline.length ? ` · ${toolTimeline.length}` + (running ? ` (${running} đang chạy)` : "") : "");
+      timelineEl.appendChild(header);
+      if (!toolTimeline.length) {
+        const empty = document.createElement("div");
+        empty.className = "tool-row muted";
+        empty.textContent = state.stopping ? "Đang dừng lượt…" : "Đang chờ tool…";
+        timelineEl.appendChild(empty);
+      } else {
+        for (const t of toolTimeline) {
+          let status = (t.state && t.state.status) || "running";
+          if (status === "running" && !state.busy) status = "interrupted";
+          if (status === "running" && state.stopping) status = "running";
+          const meta = toolLabel(t.name, t.state && t.state.input);
+          const row = document.createElement("div");
+          row.className = "tool-row " + status;
+          const icon = status === "running"
+            ? (() => { const s = document.createElement("span"); s.className = "spinner"; return s; })()
+            : toolIcon(meta.iconName, "tool-status-icon " + status);
+          const name = document.createElement("span");
+          name.className = "tool-name";
+          name.textContent = meta.label || t.name || "tool";
+          row.append(icon, name);
+          if (meta.detail) {
+            const detail = document.createElement("span");
+            detail.className = "tool-detail";
+            detail.textContent = meta.detail;
+            row.appendChild(detail);
+          }
+          timelineEl.appendChild(row);
+        }
+      }
+    }
+  }
   scrollToBottom(false);
+  renderShellDock();
   refreshStatus();
+}
+
+// Helper: insert element after another element
+function insertAfterElement(refNode, newNode) {
+  const parent = refNode.parentNode;
+  const next = refNode.nextSibling;
+  if (next) {
+    parent.insertBefore(newNode, next);
+  } else {
+    parent.appendChild(newNode);
+  }
 }
 function renderMessages(forceScroll = false) {
   const keepBottom = forceScroll || state.stickBottom;
@@ -522,6 +637,7 @@ function renderMessages(forceScroll = false) {
         }
       })()
     ) + "</div></div>";
+    renderShellDock();
     refreshStatus();
     return;
   }
@@ -530,6 +646,7 @@ function renderMessages(forceScroll = false) {
     div.className = "empty";
     div.innerHTML = '<h2>B\u1EAFt \u0111\u1EA7u th\xF4i</h2><div>Nh\u1EADp y\xEAu c\u1EA7u b\xEAn d\u01B0\u1EDBi. Agent c\xF3 th\u1EC3 \u0111\u1ECDc/s\u1EEDa file v\xE0 ch\u1EA1y l\u1EC7nh trong th\u01B0 m\u1EE5c phi\xEAn.</div><div class="pill">' + escapeHtml(state.current.location && state.current.location.directory || "") + "</div>";
     els.messages.appendChild(div);
+    renderShellDock();
     refreshStatus();
     return;
   }
@@ -537,6 +654,7 @@ function renderMessages(forceScroll = false) {
     els.messages.appendChild(messageRow(message));
   }
   if (state.live || state.liveReasoning || state.busy) updateLiveNode();
+  renderShellDock();
   if (keepBottom) {
     scrollToBottom(true);
   } else if (state.scrollTop > 0) {
@@ -651,14 +769,9 @@ function toolCard(part, index, messageId) {
   const card = document.createElement("div");
   let status = part.state && part.state.status || "running";
   // Nếu session không còn busy nhưng log bị thiếu tool.result (crash/mất SSE),
-  // không để spinner chạy vô hạn.
-  const sessionBusy = !!(
-    state.busy ||
-    state.current &&
-      state.current.time &&
-      state.current.time.busy
-  );
-  if (status === "running" && !sessionBusy) status = "interrupted";
+  // không để spinner chạy vô hạn. Khi đang bấm dừng cũng coi tool running là gián đoạn.
+  const sessionBusy = !!state.busy;
+  if (status === "running" && (!sessionBusy || state.stopping)) status = "interrupted";
   card.className = "tool";
   card.dataset.status = status;
   // Generate a unique ID for this tool card using tool call ID if available,
@@ -675,21 +788,19 @@ function toolCard(part, index, messageId) {
   const meta = toolLabel(part.name, part.state && part.state.input);
   const head = document.createElement("div");
   head.className = "tool-head";
-  const icon = document.createElement("span");
+  const icon = status === "running" ? document.createElement("span") : toolIcon(meta.iconName, "tool-kind-icon");
   if (status === "running") {
     icon.className = "spinner";
-  } else {
-    icon.className = status === "completed" ? "okdot" : "errdot";
   }
   const name = document.createElement("span");
   name.className = "tool-name";
-  name.textContent = meta.icon + " " + meta.label;
+  name.textContent = meta.label;
   const detail = document.createElement("span");
   detail.className = "tool-meta";
   detail.textContent = meta.detail || "";
   detail.title = meta.detail || "";
   const badge = document.createElement("span");
-  badge.className = "badge";
+  badge.className = "badge " + status;
   badge.textContent = status === "completed" ? "xong" : status === "error" ? "l\u1ED7i" : status === "interrupted" ? "đã gián đoạn" : "\u0111ang ch\u1EA1y";
   head.append(icon, name, detail, badge);
   const body = document.createElement("div");
@@ -899,6 +1010,75 @@ function runningToolPart() {
   }
   return null;
 }
+function isShellToolName(name) {
+  const n = String(name || "").toLowerCase();
+  return n === "bash" || n === "shell" || n === "exec" || n === "run";
+}
+function shellCommandOf(part) {
+  const input = part && part.state && part.state.input;
+  if (!input || typeof input !== "object") return "";
+  return String(input.command || input.cmd || "").trim();
+}
+function collectShellGroups() {
+  const groups = new Map();
+  const list = [];
+  for (let mi = 0; mi < state.messages.length; mi++) {
+    const message = state.messages[mi];
+    if (!message || message.type !== "assistant") continue;
+    const parts = Array.isArray(message.content) ? message.content : [];
+    for (let pi = 0; pi < parts.length; pi++) {
+      const part = parts[pi];
+      if (!part || part.type !== "tool" || !isShellToolName(part.name)) continue;
+      let status = part.state && part.state.status || "running";
+      if (status === "running" && (!state.busy || state.stopping)) status = "interrupted";
+      const command = shellCommandOf(part);
+      const key = command || ("__shell__" + mi + "_" + pi);
+      const existing = groups.get(key);
+      const item = { part, message, status, command, index: pi };
+      if (existing) {
+        existing.items.push(item);
+        if (status === "running") existing.running++;
+        if (status === "error") existing.error++;
+        if (status === "completed") existing.completed++;
+        existing.last = item;
+      } else {
+        const g = {
+          key,
+          command: command || "(shell)",
+          items: [item],
+          running: status === "running" ? 1 : 0,
+          error: status === "error" ? 1 : 0,
+          completed: status === "completed" ? 1 : 0,
+          last: item,
+        };
+        groups.set(key, g);
+        list.push(g);
+      }
+    }
+  }
+  return list;
+}
+// Collect all tool parts from the last assistant message (the current turn).
+// Returns array of {name, state, input} objects for the timeline.
+function toolTimelineParts() {
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const message = state.messages[i];
+    if (!message || message.type !== "assistant") continue;
+    const parts = Array.isArray(message.content) ? message.content : [];
+    const toolParts = [];
+    for (const part of parts) {
+      if (part && part.type === "tool") {
+        toolParts.push({
+          name: part.name,
+          state: part.state,
+          input: part.state && part.state.input,
+        });
+      }
+    }
+    if (toolParts.length > 0) return toolParts;
+  }
+  return null;
+}
 function statusLabel() {
   const phase = livePhase();
   if (phase) return phase.label.charAt(0).toLowerCase() + phase.label.slice(1);
@@ -936,14 +1116,21 @@ function updateStrip() {
   stateEl.hidden = !label;
 }
 function setBusy(busy) {
+  const wasBusy = state.busy;
   state.busy = !!busy;
-  if (!state.busy) {
+  if (state.current && state.current.time) state.current.time.busy = state.busy;
+  if (!state.busy && wasBusy) {
+    // Đã dừng/bận xong: reset trạng thái dừng và render lại để tool running -> interrupted.
     state.stopping = false;
     state.liveStartedAt = 0;
     state.liveReasoningOpen = null;
     stopLiveTimer();
     const liveNode = document.getElementById("liveRow");
     if (liveNode && !state.live && !state.liveReasoning) liveNode.remove();
+    renderMessages(false);
+  } else if (state.busy || state.stopping) {
+    // Cập nhật live row (nút dừng/spinner/timeline) ngay.
+    updateLiveNode();
   }
   els.stop.hidden = !state.busy;
   els.stop.disabled = state.stopping;
@@ -1325,13 +1512,13 @@ async function interrupt() {
       "/api/session/" + encodeURIComponent(state.current.id) + "/interrupt",
       { method: "POST" }
     );
-    toast("\u0110\xE3 y\xEAu c\u1EA7u d\u1EEBng (s\u1EBD d\u1EEBng \u1EDF \u0111i\u1EC3m an to\xE0n)");
+    toast("Đã yêu cầu dừng (sẽ dừng tại điểm an toàn)");
     scheduleReload(400);
     window.setTimeout(loadSessions, 500);
   } catch (err) {
     state.stopping = false;
-    setBusy(true);
-    toast("D\u1EEBng l\u1ED7i: " + err.message, true);
+    refreshStatus();
+    toast("Dừng lỗi: " + err.message, true);
   }
 }
 async function renameSession() {
@@ -1801,14 +1988,18 @@ function openSSE() {
     }
     if (type !== "session.updated") return;
     if (state.current && data.sessionID === state.current.id) {
-      if (data.running === true) setBusy(true);
-      if (data.running === false) {
+      if (data.running === true) {
+        setBusy(true);
+      } else if (data.running === false) {
         state.stopping = false;
         setBusy(false);
       }
       if (data.interrupt) {
         state.stopping = true;
-        setBusy(true);
+        refreshStatus();
+        updateLiveNode();
+        scheduleReload(80);
+        // KHÔNG gọi setBusy(true) lần nữa - SSE sẽ xử lý busy=false sau khi interrupt xong
       }
       scheduleReload(120);
     }
@@ -2083,3 +2274,188 @@ boot().catch((err) => {
   setStatusOff(err);
   toast("Kh\xF4ng k\u1EBFt n\u1ED1i \u0111\u01B0\u1EE3c backend: " + err.message, true);
 });
+
+function shellStatusLabel(status, runningCount) {
+  if (runningCount > 0) return "đang chạy";
+  if (status === "error") return "lỗi";
+  if (status === "interrupted") return "đã dừng";
+  return "xong";
+}
+function renderShellDock() {
+  const dock = els.shellDock;
+  if (!dock) return;
+  const groups = collectShellGroups().filter((g) => g.running > 0);
+  if (!groups.length) {
+    dock.hidden = true;
+    dock.innerHTML = "";
+    dock.dataset.sig = "";
+    return;
+  }
+  const runningTotal = groups.reduce((n, g) => n + g.running, 0);
+  const sig = JSON.stringify({
+    runningTotal,
+    stopping: !!state.stopping,
+    panel: !!state.shellDockPanelOpen,
+    groups: groups.map((g) => ({
+      key: g.key,
+      running: g.running,
+      count: g.items.length,
+      open: !!state.shellDockOpen.has(g.key),
+      lastStatus: g.last && g.last.status,
+      lastOut: ((g.last && g.last.part && g.last.part.state && Array.isArray(g.last.part.state.content))
+        ? g.last.part.state.content.map((b) => (b && b.text) || "").join("") : "").length,
+      cmd: g.command,
+    })),
+  });
+  if (dock.dataset.sig === sig) return;
+  dock.dataset.sig = sig;
+  dock.hidden = false;
+  dock.innerHTML = "";
+
+  const panel = document.createElement("div");
+  panel.className = "shell-panel";
+  panel.hidden = !state.shellDockPanelOpen;
+
+  const head = document.createElement("div");
+  head.className = "shell-panel-head";
+  const title = document.createElement("div");
+  title.className = "shell-panel-title";
+  title.textContent = "Shell đang chạy";
+  const sub = document.createElement("div");
+  sub.className = "shell-panel-sub";
+  sub.textContent = runningTotal + " lệnh";
+  const actions = document.createElement("div");
+  actions.className = "shell-panel-actions";
+  const stopBtn = document.createElement("button");
+  stopBtn.className = "shell-mini-btn danger";
+  stopBtn.type = "button";
+  stopBtn.textContent = state.stopping ? "Đang dừng…" : "Dừng";
+  stopBtn.disabled = !!state.stopping;
+  stopBtn.addEventListener("click", (e) => { e.stopPropagation(); void interrupt(); });
+  const closeBtn = document.createElement("button");
+  closeBtn.className = "shell-mini-btn";
+  closeBtn.type = "button";
+  closeBtn.textContent = "Thu gọn";
+  closeBtn.addEventListener("click", (e) => { e.stopPropagation(); state.shellDockPanelOpen = false; renderShellDock(); });
+  actions.append(stopBtn, closeBtn);
+  head.append(title, sub, actions);
+  panel.appendChild(head);
+
+  const body = document.createElement("div");
+  body.className = "shell-panel-body";
+  for (const g of groups) {
+    const group = document.createElement("div");
+    const hasManual = state.shellDockOpen.has(g.key) || state.shellDockOpen.has("!" + g.key);
+    const isOpen = state.shellDockOpen.has(g.key) || (!hasManual && g.items.length === 1);
+    group.className = "shell-group" + (isOpen ? " open" : "");
+
+    const ghead = document.createElement("div");
+    ghead.className = "shell-group-head";
+    const cmd = document.createElement("div");
+    cmd.className = "shell-group-cmd";
+    cmd.textContent = g.command;
+    cmd.title = g.command;
+    const count = document.createElement("span");
+    count.className = "shell-group-count";
+    count.textContent = "x" + g.items.length;
+    const st = document.createElement("span");
+    st.className = "shell-group-status " + (g.running ? "running" : "");
+    st.textContent = shellStatusLabel(g.last && g.last.status, g.running);
+    const toggle = document.createElement("span");
+    toggle.className = "shell-group-toggle";
+    toggle.textContent = isOpen ? "▾" : "▸";
+    ghead.append(cmd, count, st, toggle);
+    ghead.addEventListener("click", () => {
+      const hasManual = state.shellDockOpen.has(g.key) || state.shellDockOpen.has("!" + g.key);
+      const currentlyOpen = state.shellDockOpen.has(g.key) || (!hasManual && g.items.length === 1);
+      if (currentlyOpen) {
+        state.shellDockOpen.delete(g.key);
+        state.shellDockOpen.add("!" + g.key);
+      } else {
+        state.shellDockOpen.delete("!" + g.key);
+        state.shellDockOpen.add(g.key);
+      }
+      renderShellDock();
+    });
+    group.appendChild(ghead);
+
+    const gbody = document.createElement("div");
+    gbody.className = "shell-group-body";
+    g.items.forEach((item, idx) => {
+      const inst = document.createElement("div");
+      inst.className = "shell-instance";
+      const ititle = document.createElement("div");
+      ititle.className = "shell-instance-title";
+      const left = document.createElement("span");
+      left.textContent = g.items.length > 1 ? ("Lần chạy " + (idx + 1)) : "Tiến trình";
+      const right = document.createElement("span");
+      right.className = "shell-group-status " + (item.status === "running" ? "running" : "");
+      right.textContent = shellStatusLabel(item.status, item.status === "running" ? 1 : 0);
+      ititle.append(left, right);
+      inst.appendChild(ititle);
+
+      const inputWrap = document.createElement("div");
+      inputWrap.className = "shell-kv";
+      const inLabel = document.createElement("div");
+      inLabel.className = "shell-kv-label";
+      inLabel.textContent = "Input";
+      const inPre = document.createElement("pre");
+      inPre.textContent = item.command || "(không có command)";
+      inputWrap.append(inLabel, inPre);
+      inst.appendChild(inputWrap);
+
+      const outputWrap = document.createElement("div");
+      outputWrap.className = "shell-kv";
+      const outLabel = document.createElement("div");
+      outLabel.className = "shell-kv-label";
+      outLabel.textContent = "Output";
+      const outPre = document.createElement("pre");
+      const output = item.part && item.part.state && Array.isArray(item.part.state.content)
+        ? item.part.state.content.map((b) => (b && b.text) || "").join("")
+        : "";
+      outPre.textContent = output || (item.status === "running" ? "Đang chạy..." : "(không có output)");
+      outputWrap.append(outLabel, outPre);
+      inst.appendChild(outputWrap);
+
+      if (item.part && item.part.state && item.part.state.error && item.part.state.error.message) {
+        const errWrap = document.createElement("div");
+        errWrap.className = "shell-kv";
+        const errLabel = document.createElement("div");
+        errLabel.className = "shell-kv-label";
+        errLabel.textContent = "Lỗi";
+        const errPre = document.createElement("pre");
+        errPre.textContent = item.part.state.error.message;
+        errWrap.append(errLabel, errPre);
+        inst.appendChild(errWrap);
+      }
+      gbody.appendChild(inst);
+    });
+    group.appendChild(gbody);
+    body.appendChild(group);
+  }
+  panel.appendChild(body);
+
+  const fab = document.createElement("button");
+  fab.className = "shell-fab";
+  fab.type = "button";
+  fab.title = "Shell đang chạy (" + runningTotal + ")";
+  fab.setAttribute("aria-label", "Mở shell đang chạy");
+  fab.addEventListener("click", () => {
+    state.shellDockPanelOpen = !state.shellDockPanelOpen;
+    renderShellDock();
+  });
+  const fabIcon = document.createElement("img");
+  fabIcon.className = "ui-icon";
+  fabIcon.src = "/web/icons/icon-tool-bash.svg";
+  fabIcon.alt = "";
+  fab.appendChild(fabIcon);
+  const badge = document.createElement("span");
+  badge.className = "shell-fab-badge";
+  badge.textContent = String(runningTotal);
+  fab.appendChild(badge);
+  const spin = document.createElement("span");
+  spin.className = "shell-fab-spinner";
+  fab.appendChild(spin);
+
+  dock.append(panel, fab);
+}

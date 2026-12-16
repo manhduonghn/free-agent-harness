@@ -2790,6 +2790,40 @@ const EMBEDDED_INDEX: &str = include_str!("../../../../web/index.html");
 const EMBEDDED_APP: &str = include_str!("../../../../web/app.js");
 const EMBEDDED_STYLE: &str = include_str!("../../../../web/style.css");
 
+fn embedded_icon(relative: &str) -> Option<(&'static str, &'static [u8])> {
+    let (content_type, bytes): (&str, &[u8]) = match relative {
+        "icons/favicon.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/favicon.svg")),
+        "icons/icon-agent.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-agent.svg")),
+        "icons/icon-attach.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-attach.svg")),
+        "icons/icon-delete.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-delete.svg")),
+        "icons/icon-folder.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-folder.svg")),
+        "icons/icon-main.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-main.svg")),
+        "icons/icon-model.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-model.svg")),
+        "icons/icon-new.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-new.svg")),
+        "icons/icon-refresh.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-refresh.svg")),
+        "icons/icon-rename.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-rename.svg")),
+        "icons/icon-send.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-send.svg")),
+        "icons/icon-settings.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-settings.svg")),
+        "icons/icon-stop.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-stop.svg")),
+        "icons/icon-theme.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-theme.svg")),
+        "icons/icon-tool-bash.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-bash.svg")),
+        "icons/icon-tool-default.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-default.svg")),
+        "icons/icon-tool-edit.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-edit.svg")),
+        "icons/icon-tool-glob.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-glob.svg")),
+        "icons/icon-tool-patch.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-patch.svg")),
+        "icons/icon-tool-plan.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-plan.svg")),
+        "icons/icon-tool-question.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-question.svg")),
+        "icons/icon-tool-read.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-read.svg")),
+        "icons/icon-tool-search.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-search.svg")),
+        "icons/icon-tool-task.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-task.svg")),
+        "icons/icon-tool-todo.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-todo.svg")),
+        "icons/icon-tool-web.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-web.svg")),
+        "icons/icon-tool-write.svg" => ("image/svg+xml", include_bytes!("../../../../web/icons/icon-tool-write.svg")),
+        _ => return None,
+    };
+    Some((content_type, bytes))
+}
+
 fn web_root() -> PathBuf {
     if let Ok(value) = std::env::var("HARNESS_WEB") {
         let path = PathBuf::from(value);
@@ -2851,7 +2885,7 @@ fn serve_static(stream: &mut TcpStream, path: &str) -> Result<(), String> {
                 &[],
             );
         }
-        if relative == "app.js" || relative == "app.js" {
+        if relative == "app.js" {
             return write_http(
                 stream,
                 200,
@@ -2868,6 +2902,9 @@ fn serve_static(stream: &mut TcpStream, path: &str) -> Result<(), String> {
                 EMBEDDED_STYLE.as_bytes(),
                 &[],
             );
+        }
+        if let Some((content_type, bytes)) = embedded_icon(&relative) {
+            return write_http(stream, 200, content_type, bytes, &[]);
         }
         return write_json(
             stream,
